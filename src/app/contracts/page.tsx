@@ -11,6 +11,8 @@ import {
   CreditCard,
   FileDown,
   FileText,
+  FileUp,
+  Paperclip,
   PencilLine,
   Plus,
   Receipt,
@@ -19,7 +21,9 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '@/components/AppShell';
+import { ContractAttachmentsModal } from '@/components/contracts/ContractAttachmentsModal';
 import { ContractExportModal } from '@/components/contracts/ContractExportModal';
+import { ContractUploadAutoEntry } from '@/components/contracts/ContractUploadAutoEntry';
 import {
   QuoteAndContractBuilder,
   hasLocalContractDraft,
@@ -71,7 +75,7 @@ function formatContractItemBadge(it: ContractItem): string {
   return `${it.name} × ${it.qty}（¥${it.amount.toLocaleString()}）`;
 }
 
-type ActiveTab = 'list' | 'quote';
+type ActiveTab = 'list' | 'quote' | 'upload';
 type StatusFilter = 'all' | 'draft' | 'active' | 'completed';
 
 function ContractsPageInner() {
@@ -80,7 +84,11 @@ function ContractsPageInner() {
   const { user, refreshKey } = useAuth();
 
   const initialTab: ActiveTab =
-    searchParams.get('tab') === 'quote' || searchParams.get('from') === 'quote' ? 'quote' : 'list';
+    searchParams.get('tab') === 'upload'
+      ? 'upload'
+      : searchParams.get('tab') === 'quote' || searchParams.get('from') === 'quote'
+        ? 'quote'
+        : 'list';
   const urlCustomerId = searchParams.get('customer_id');
   const urlOpportunityId = searchParams.get('opportunity_id');
   const urlMode = searchParams.get('mode') === 'addon' ? 'addon' : searchParams.get('mode') === 'standard' ? 'standard' : null;
@@ -107,6 +115,8 @@ function ContractsPageInner() {
   const [confirmTarget, setConfirmTarget] = useState<{ contract: Contract; req: PendingPaymentRequestSummary } | null>(null);
   const [invoiceTarget, setInvoiceTarget] = useState<Contract | null>(null);
   const [exportTarget, setExportTarget] = useState<Contract | null>(null);
+  const [attachmentsTarget, setAttachmentsTarget] = useState<Contract | null>(null);
+  const [uploadPaymentWarning, setUploadPaymentWarning] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Contract | null>(null);
   const [deletingContract, setDeletingContract] = useState(false);
   const [payForm, setPayForm] = useState({
@@ -143,7 +153,9 @@ function ContractsPageInner() {
   useEffect(() => {
     const paramTab = searchParams.get('tab');
     const paramFrom = searchParams.get('from');
-    if (paramTab === 'quote' || paramFrom === 'quote') {
+    if (paramTab === 'upload') {
+      setActiveTab('upload');
+    } else if (paramTab === 'quote' || paramFrom === 'quote') {
       setActiveTab('quote');
     } else if (paramTab === 'list') {
       setActiveTab('list');
@@ -152,7 +164,14 @@ function ContractsPageInner() {
 
   const switchTab = (next: ActiveTab) => {
     setActiveTab(next);
-    router.replace(next === 'quote' ? '/contracts?tab=quote' : '/contracts', { scroll: false });
+    router.replace(
+      next === 'quote'
+        ? '/contracts?tab=quote'
+        : next === 'upload'
+          ? '/contracts?tab=upload'
+          : '/contracts',
+      { scroll: false },
+    );
   };
 
   const showToast = (msg: string) => {
@@ -170,6 +189,9 @@ function ContractsPageInner() {
       summary: typeof summary;
     };
     setItems(json.items);
+    setAttachmentsTarget((prev) =>
+      prev ? (json.items.find((c) => c.id === prev.id) ?? null) : null,
+    );
     setCustomers(json.customers_options);
     setPaymentApprovers(json.payment_approvers ?? []);
     setSummary(json.summary);
@@ -438,6 +460,21 @@ function ContractsPageInner() {
               </span>
             )}
           </button>
+          {canCreateContract && (
+            <button
+              type="button"
+              onClick={() => switchTab('upload')}
+              className={cn(
+                'py-3 border-b-2 inline-flex items-center gap-2 transition-colors font-medium',
+                activeTab === 'upload'
+                  ? 'border-[#3f8cff] text-[#2573e8]'
+                  : 'border-transparent text-slate-500 hover:text-slate-800',
+              )}
+            >
+              <FileUp className="w-4 h-4" />
+              <span>上传合同录单</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -464,33 +501,59 @@ function ContractsPageInner() {
             </div>
           </div>
 
-          {/* 状态筛选条 */}
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            {(
-              [
-                ['all', '全部', statusCounts.all],
-                ['draft', '草稿待签', statusCounts.draft],
-                ['active', '生效中', statusCounts.active],
-                ['completed', '已完成', statusCounts.completed],
-              ] as Array<[StatusFilter, string, number]>
-            ).map(([key, label, count]) => (
+          {uploadPaymentWarning && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800 flex items-start justify-between gap-3">
+              <span>
+                <strong>提醒：</strong>合同与签约原件已成功录单归档，但同步回款未完成：{uploadPaymentWarning}（请在下方向对应合同补点回款按钮）
+              </span>
               <button
-                key={key}
                 type="button"
-                onClick={() => setStatusFilter(key)}
-                className={cn(
-                  'px-3 py-1.5 rounded-full border inline-flex items-center gap-1.5 transition-colors font-medium',
-                  statusFilter === key
-                    ? key === 'draft'
-                      ? 'border-amber-400 bg-amber-50 text-amber-800'
-                      : 'border-[#3f8cff] bg-[#eef5ff] text-[#2573e8]'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50',
-                )}
+                onClick={() => setUploadPaymentWarning(null)}
+                className="text-amber-700 hover:text-amber-900 shrink-0"
               >
-                <span>{label}</span>
-                <span className="font-mono text-[13px] opacity-80">{count}</span>
+                <X className="w-4 h-4" />
               </button>
-            ))}
+            </div>
+          )}
+
+          {/* 状态筛选条 */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  ['all', '全部', statusCounts.all],
+                  ['draft', '草稿待签', statusCounts.draft],
+                  ['active', '生效中', statusCounts.active],
+                  ['completed', '已完成', statusCounts.completed],
+                ] as Array<[StatusFilter, string, number]>
+              ).map(([key, label, count]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setStatusFilter(key)}
+                  className={cn(
+                    'px-3 py-1.5 rounded-full border inline-flex items-center gap-1.5 transition-colors font-medium',
+                    statusFilter === key
+                      ? key === 'draft'
+                        ? 'border-amber-400 bg-amber-50 text-amber-800'
+                        : 'border-[#3f8cff] bg-[#eef5ff] text-[#2573e8]'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50',
+                  )}
+                >
+                  <span>{label}</span>
+                  <span className="font-mono text-[13px] opacity-80">{count}</span>
+                </button>
+              ))}
+            </div>
+            {canCreateContract && (
+              <button
+                type="button"
+                onClick={() => switchTab('upload')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#3f8cff] text-white font-medium hover:bg-[#2573e8] shadow-sm transition-colors"
+              >
+                <FileUp className="w-3.5 h-3.5" /> 上传已签合同
+              </button>
+            )}
           </div>
 
           {/* 合同列表 */}
@@ -583,6 +646,21 @@ function ContractsPageInner() {
                           className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#bdd8ff] bg-[#eef5ff] text-[#2573e8] hover:bg-[#dbe9ff] font-medium"
                         >
                           <FileDown className="w-3.5 h-3.5" /> 导出合同
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAttachmentsTarget(c)}
+                          className={cn(
+                            'inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border font-medium',
+                            (c.attachments?.length ?? 0) > 0
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50',
+                          )}
+                        >
+                          <Paperclip className="w-3.5 h-3.5" />
+                          {(c.attachments?.length ?? 0) > 0
+                            ? `签约件 (${c.attachments!.length})`
+                            : '上传签约件'}
                         </button>
                         {!isDraft && !canFinance && c.status === 'active' && c.total_amount - c.paid_amount > 0.01 && (
                           <button
@@ -759,7 +837,7 @@ function ContractsPageInner() {
             </div>
           )}
         </div>
-      ) : (
+      ) : activeTab === 'quote' ? (
         /* Tab 2：智能报价与签约开单 */
         <QuoteAndContractBuilder
           customers={customers}
@@ -778,6 +856,33 @@ function ContractsPageInner() {
             fetchData();
             switchTab('list');
           }}
+        />
+      ) : (
+        /* Tab 3：上传签约合同自动录单 */
+        user && (
+          <ContractUploadAutoEntry
+            userRole={user.role}
+            userId={user.id}
+            canDirectPayment={canFinance}
+            onToast={showToast}
+            onSuccess={({ paymentWarning }) => {
+              setUploadPaymentWarning(paymentWarning || null);
+              fetchData();
+              switchTab('list');
+            }}
+          />
+        )
+      )}
+
+      {/* 签约原件归档弹窗 */}
+      {attachmentsTarget && user && (
+        <ContractAttachmentsModal
+          contract={attachmentsTarget}
+          userRole={user.role}
+          userId={user.id}
+          onClose={() => setAttachmentsTarget(null)}
+          onChanged={fetchData}
+          onToast={showToast}
         />
       )}
 

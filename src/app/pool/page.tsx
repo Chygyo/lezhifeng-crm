@@ -20,8 +20,11 @@ import {
   ChevronDown,
   ChevronUp,
   FileText,
+  Bot,
+  PhoneCall,
 } from 'lucide-react';
 import { useAuth } from '@/components/AppShell';
+import { useOutbound } from '@/components/outbound/OutboundContext';
 import { ProductTagBadges } from '@/components/IntendedProductTags';
 import { PaginationBar } from '@/components/PaginationBar';
 import { PoolPreviewDrawer } from '@/components/pool/PoolPreviewDrawer';
@@ -48,6 +51,7 @@ const PAGE_SIZE = 20;
 
 export default function PoolPage() {
   const { user, refreshKey } = useAuth();
+  const { dialCustomer } = useOutbound();
   const [pools, setPools] = useState<CustomerPool[]>([]);
   const [activePoolId, setActivePoolId] = useState<string>('');
   const [items, setItems] = useState<PoolCustomerItem[]>([]);
@@ -838,6 +842,19 @@ export default function PoolPage() {
               <UserPlus className="w-4 h-4" />
               批量加入我库{selectedClaimableIds.length > 0 ? ` (${selectedClaimableIds.length})` : ''}
             </button>
+            {user && ['boss', 'admin', 'sales_manager'].includes(user.role) && (
+              <Link
+                href={
+                  selectedIds.length > 0
+                    ? `/outbound?create=1&customer_ids=${encodeURIComponent(selectedIds.join(','))}`
+                    : `/outbound?create=1${activePoolId ? `&pool_id=${encodeURIComponent(activePoolId)}` : ''}`
+                }
+                className="h-9 px-3.5 rounded-lg border border-indigo-200 bg-indigo-50/80 text-indigo-700 hover:bg-indigo-100 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Bot className="w-4 h-4" />
+                AI 批量外呼{selectedIds.length > 0 ? ` (${selectedIds.length})` : ''}
+              </Link>
+            )}
             {hasAnyDeletablePool && (
               <button
                 type="button"
@@ -1063,6 +1080,21 @@ export default function PoolPage() {
                             </span>
                           )}
                         </span>
+                        {item.has_phone && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void dialCustomer({
+                                customer_id: item.id,
+                                company_name: item.company_name,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#bdd8ff] bg-[#eef5ff] text-[#2573e8] hover:bg-[#dbe9ff] text-[12px] font-medium"
+                            title="公海加密一键外呼（不暴露明文手机号）"
+                          >
+                            <PhoneCall className="w-3 h-3" /> 外呼
+                          </button>
+                        )}
                       </div>
                     </div>
 

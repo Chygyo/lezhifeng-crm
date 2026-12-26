@@ -28,9 +28,11 @@ import {
   ChevronRight,
   PanelLeftClose,
   PanelLeftOpen,
+  PhoneCall,
 } from 'lucide-react';
 import { cn } from '@/lib/mask';
 import { BrandLogo } from '@/components/BrandLogo';
+import { OutboundProvider } from '@/components/outbound/OutboundContext';
 import { POOL_STATUS_LABELS, ROLE_LABELS, type AppRole, type GlobalSearchHit, type UserProfile } from '@/lib/types';
 
 interface AuthContextValue {
@@ -98,9 +100,10 @@ function getModulesForRole(role: AppRole | null | undefined): NavModule[] {
         key: 'customers',
         label: '客户与产品',
         icon: Users,
-        matchPrefixes: ['/pool', '/subscriptions', '/customers'],
+        matchPrefixes: ['/pool', '/subscriptions', '/customers', '/outbound'],
         items: [
           { href: '/pool', label: '客户池总览', icon: Users },
+          { href: '/outbound', label: '智能外呼中心', icon: PhoneCall },
           { href: '/subscriptions', label: '订阅权益与群池', icon: Layers },
         ],
       },
@@ -126,9 +129,10 @@ function getModulesForRole(role: AppRole | null | undefined): NavModule[] {
         key: 'customers',
         label: '客户与数据',
         icon: Users,
-        matchPrefixes: ['/pool', '/import', '/subscriptions', '/customers', '/contracts', '/quote'],
+        matchPrefixes: ['/pool', '/import', '/subscriptions', '/customers', '/contracts', '/quote', '/outbound'],
         items: [
           { href: '/pool', label: '客户池维护', icon: Users },
+          { href: '/outbound', label: '智能外呼中心', icon: PhoneCall },
           { href: '/import', label: 'AI 导表与模型', icon: FileSpreadsheet },
           { href: '/contracts', label: '报价与合同', icon: FileText },
           { href: '/subscriptions', label: '订阅与微信群池', icon: Layers },
@@ -159,9 +163,10 @@ function getModulesForRole(role: AppRole | null | undefined): NavModule[] {
         key: 'customers',
         label: '客户管理',
         icon: Users,
-        matchPrefixes: ['/pool', '/my-customers', '/import', '/customers'],
+        matchPrefixes: ['/pool', '/my-customers', '/import', '/customers', '/outbound'],
         items: [
           { href: '/pool', label: '公共客户池', icon: Users },
+          { href: '/outbound', label: '智能外呼中心', icon: PhoneCall },
           { href: '/my-customers', label: '我的与团队客户库', icon: Briefcase },
           { href: '/import', label: '批量导表入池', icon: FileSpreadsheet },
         ],
@@ -245,9 +250,10 @@ function getModulesForRole(role: AppRole | null | undefined): NavModule[] {
       key: 'customers',
       label: '客户管理',
       icon: Users,
-      matchPrefixes: ['/pool', '/my-customers', '/customers'],
+      matchPrefixes: ['/pool', '/my-customers', '/customers', '/outbound'],
       items: [
         { href: '/pool', label: '公共客户池', icon: Users },
+        { href: '/outbound', label: '智能外呼中心', icon: PhoneCall },
         { href: '/my-customers', label: '我的客户库', icon: Briefcase },
       ],
     },
@@ -799,7 +805,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {/* 主内容区 */}
           <main className="flex-1 min-w-0 overflow-x-hidden bg-[#f0f5f9]">
             <div className="max-w-[1600px] w-full mx-auto px-5 lg:px-6 py-5 lg:py-6">
-              {children}
+              <OutboundProvider>{children}</OutboundProvider>
             </div>
           </main>
         </div>

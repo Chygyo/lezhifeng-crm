@@ -19,8 +19,10 @@ import {
   ChevronDown,
   FileText,
   TrendingUp,
+  PhoneCall,
 } from 'lucide-react';
 import { useAuth } from '@/components/AppShell';
+import { useOutbound } from '@/components/outbound/OutboundContext';
 import { IntendedProductTagEditor } from '@/components/IntendedProductTags';
 import { PaginationBar } from '@/components/PaginationBar';
 import { FollowupDrawer } from '@/components/my-customers/FollowupDrawer';
@@ -45,6 +47,7 @@ const PAGE_SIZE = 15;
 
 export default function MyCustomersPage() {
   const { user, refreshKey } = useAuth();
+  const { dialCustomer } = useOutbound();
   const canViewTeam = Boolean(user && ['boss', 'admin', 'sales_manager'].includes(user.role));
   const [viewScope, setViewScope] = useState<'mine' | 'team'>('mine');
   const [ownerFilter, setOwnerFilter] = useState<string>('');
@@ -920,14 +923,29 @@ export default function MyCustomersPage() {
                         {c.primary_contact?.name || '--'}
                       </div>
                       {c.primary_contact?.phone ? (
-                        <button
-                          type="button"
-                          onClick={() => copyText(c.primary_contact!.phone!, '手机号')}
-                          className="mt-0.5 inline-flex items-center gap-1 font-mono text-[14px] text-[#2573e8] hover:underline break-all"
-                        >
-                          <span>{c.primary_contact.phone}</span>
-                          <Copy className="w-3.5 h-3.5 shrink-0" />
-                        </button>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => copyText(c.primary_contact!.phone!, '手机号')}
+                            className="inline-flex items-center gap-1 font-mono text-[14px] text-[#2573e8] hover:underline break-all"
+                          >
+                            <span>{c.primary_contact.phone}</span>
+                            <Copy className="w-3.5 h-3.5 shrink-0" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void dialCustomer({
+                                customer_id: c.id,
+                                contact_id: c.primary_contact?.id ?? null,
+                                company_name: c.company_name,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#bdd8ff] bg-[#eef5ff] text-[#2573e8] hover:bg-[#dbe9ff] text-[12px] font-medium"
+                          >
+                            <PhoneCall className="w-3 h-3" /> 外呼
+                          </button>
+                        </div>
                       ) : (
                         <div className="text-[13px] text-slate-400 mt-0.5">无号码</div>
                       )}

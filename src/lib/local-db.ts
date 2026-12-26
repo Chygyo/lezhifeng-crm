@@ -3,7 +3,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
   BoundWechatGroup,
+  CallDncRecord,
+  CallRecord,
   Contract,
+  ContractAttachment,
   CrmTask,
   Customer,
   CustomerContact,
@@ -14,11 +17,16 @@ import type {
   ImportMappingTemplate,
   LoginVerificationCodeRecord,
   Opportunity,
+  OutboundCampaign,
+  OutboundCampaignTarget,
+  OutboundScript,
+  OutboundSeatBinding,
   PaymentRecord,
   ProductSku,
   SalesTeam,
   SavedFilterView,
   StoredAiConfig,
+  StoredOutboundConfig,
   StoredUserProfile,
   Subscription,
 } from './types';
@@ -44,9 +52,18 @@ export interface LocalDbState {
   webhook_idempotency: Array<{ key: string; event_type: string; response_json: unknown; created_at: string }>;
   // AI 智能导表与模型配置（003）
   import_mapping_templates: ImportMappingTemplate[];
+  contract_attachments: ContractAttachment[];
   ai_provider_config: StoredAiConfig | null;
   // 手机号登录与一次性验证码（004）
   login_verification_codes: LoginVerificationCodeRecord[];
+  // 智能外呼中心（017）
+  outbound_provider_config: StoredOutboundConfig | null;
+  outbound_seat_bindings: OutboundSeatBinding[];
+  outbound_scripts: OutboundScript[];
+  outbound_campaigns: OutboundCampaign[];
+  outbound_campaign_targets: OutboundCampaignTarget[];
+  call_records: CallRecord[];
+  call_dnc_blacklist: CallDncRecord[];
 }
 
 export const DEFAULT_SEED_PASSWORD = process.env.DEFAULT_SEED_PASSWORD || 'Lzf@123456';
@@ -1651,8 +1668,87 @@ export function createSeedData(): LocalDbState {
     import_batches,
     webhook_idempotency: [],
     import_mapping_templates: [],
+    contract_attachments: [],
     ai_provider_config: null,
     login_verification_codes: [],
+    outbound_provider_config: {
+      provider_type: 'unconfigured',
+      enabled: false,
+      api_base_url: null,
+      app_id: null,
+      api_key: null,
+      api_secret: null,
+      webhook_secret: null,
+      default_caller_number: null,
+      allowed_time_windows: [
+        { start: '09:00', end: '12:00' },
+        { start: '14:00', end: '19:30' },
+      ],
+      cooldown_days: 7,
+      max_concurrency: 5,
+      extra_config: {},
+      updated_by: null,
+      updated_at: nowIso,
+    },
+    outbound_seat_bindings: [],
+    outbound_scripts: [
+      {
+        id: '80000000-0000-4000-8000-000000000001',
+        name: '代账机构智能做账提效摸底',
+        category: '代账获客',
+        target_product: '乐智蜂AI版',
+        opening_text: '您好，我是乐智蜂财税数智化顾问。看到咱们机构在做代理记账业务，想问下目前每月给客户理票记账、一键报税这一块，还是会计人工录入居多吗？',
+        nodes: [
+          { key: 'probe_scale', title: '摸底户数规模', prompt: '咱们机构现在大概服务多少户代账企业呀？一般会计一人带多少户？', keywords_positive: ['100户', '200户', '300户', '很多', '招人', '加班'] },
+          { key: 'pitch_ai', title: '切入 AI 自动做账价值', prompt: '我们乐智蜂 AI 版支持票据自动识别生成凭证、扣缴端下载和批量报税，人均带账能力能提升一倍以上，可以给您免费开个体验账套对比看看。', keywords_positive: ['试试', '发资料', '微信', '多少钱', '演示', '感兴趣'] },
+          { key: 'objection_price', title: '异议处理：已在用其他软件', prompt: '完全理解，很多老机构原来也在用传统代账软件。我们不强求马上全迁，先用 AI 尝鲜包挑几户最费事的企业跑一个月。', keywords_negative: ['不需要', '别打了', '没兴趣', '挂了'] },
+        ],
+        tier_rules: { a_min_duration: 45, b_min_duration: 20, a_keywords: ['加微信', '发资料', '演示', '试试', '报价', '多少钱'], b_keywords: ['了解一下', '最近忙', '回头'] },
+        external_script_id: null,
+        is_active: true,
+        created_by: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        id: '80000000-0000-4000-8000-000000000002',
+        name: 'AI 批量开票与微信群机器人推广',
+        category: '增值拓客',
+        target_product: 'AI开票',
+        opening_text: '您好，这边是乐智蜂财税科技。咱们客户平时在微信群里让开票，还是靠会计人工复制抬头进税局一张张开吗？我们现在有微信群 AI 开票机器人。',
+        nodes: [
+          { key: 'probe_pain', title: '确认开票痛点', prompt: '月末扎堆开票、客户报错抬头作废重开是不是特别消耗时间？', keywords_positive: ['麻烦', '经常', '对', '太累'] },
+          { key: 'pitch_bot', title: '介绍群机器人方案', prompt: '直接把机器人拉进现有客户服务群，识别开票信息和金额自动审核批量开票，一年单户只要十几块。', keywords_positive: ['怎么卖', '视频', '加微信', '试试'] },
+        ],
+        tier_rules: { a_min_duration: 40, b_min_duration: 18, a_keywords: ['演示', '视频', '加微信', '报价', '多少钱'], b_keywords: ['看看', '发我', '有空'] },
+        external_script_id: null,
+        is_active: true,
+        created_by: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+      {
+        id: '80000000-0000-4000-8000-000000000003',
+        name: '账查查合规体检邀约',
+        category: '合规体检',
+        target_product: '账查查',
+        opening_text: '您好，我是智算通财税风控顾问。年底汇算清缴和金税四期比对越来越严，我们推出了账查查合规风险检测，一键帮客户扫出财税预警点。',
+        nodes: [
+          { key: 'probe_audit', title: '询问风险体检需求', prompt: '平时您家给重点大客户做年度复盘、查账预警，是靠老会计抽查吗？', keywords_positive: ['抽查', '人工', '担心', '风险'] },
+          { key: 'pitch_zcc', title: '邀约体验报告', prompt: '用账查查导入账套几分钟就能出一份合规体检报告，方便加您微信发份样本看看吗？', keywords_positive: ['样本', '加微信', '发过来', '看看'] },
+        ],
+        tier_rules: { a_min_duration: 40, b_min_duration: 18, a_keywords: ['样本', '报告', '加微信', '价格', '多少钱'], b_keywords: ['考虑', '以后', '了解'] },
+        external_script_id: null,
+        is_active: true,
+        created_by: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+      },
+    ],
+    outbound_campaigns: [],
+    outbound_campaign_targets: [],
+    call_records: [],
+    call_dnc_blacklist: [],
   };
 }
 
@@ -1864,8 +1960,19 @@ async function readDbUnsafe(): Promise<LocalDbState> {
       import_batches: ensure('import_batches'),
       webhook_idempotency: ensure('webhook_idempotency'),
       import_mapping_templates: ensure('import_mapping_templates'),
+      contract_attachments: ensure('contract_attachments'),
       ai_provider_config: aiConfig,
       login_verification_codes: ensure('login_verification_codes'),
+      outbound_provider_config:
+        parsed.outbound_provider_config !== undefined
+          ? (parsed.outbound_provider_config as StoredOutboundConfig | null)
+          : seed.outbound_provider_config,
+      outbound_seat_bindings: ensure('outbound_seat_bindings'),
+      outbound_scripts: ensure('outbound_scripts'),
+      outbound_campaigns: ensure('outbound_campaigns'),
+      outbound_campaign_targets: ensure('outbound_campaign_targets'),
+      call_records: ensure('call_records'),
+      call_dnc_blacklist: ensure('call_dnc_blacklist'),
     };
     if (migrated) {
       await writeDbUnsafe(state);

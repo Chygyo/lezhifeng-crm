@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { CONTRACT_SKU_META_MAP, extractCompanyShortName, sortProductsByCatalog } from './contract-products';
 import { HttpError } from './auth';
 import { withLocalDb, type LocalDbState } from './local-db';
@@ -17,6 +19,7 @@ import {
   type AppRole,
   type BoundWechatGroup,
   type Contract,
+  type ContractAttachment,
   type ContractItem,
   type ContractStatus,
   type CrmTask,
@@ -352,6 +355,25 @@ export async function getCustomer360(user: UserProfile, customerId: string): Pro
       owner_name: userNameMap.get(o.owner_id) ?? '',
     }));
 
+    const conRows = (conRes.data ?? []) as Contract[];
+    const attByCon = new Map<string, ContractAttachment[]>();
+    if (conRows.length > 0) {
+      const { data: attRows } = await service
+        .from('contract_attachments')
+        .select('*')
+        .in('contract_id', conRows.map((row) => row.id))
+        .order('page_order', { ascending: true })
+        .order('created_at', { ascending: true });
+      for (const att of (attRows ?? []) as ContractAttachment[]) {
+        const list = attByCon.get(att.contract_id) ?? [];
+        list.push({
+          ...att,
+          uploaded_by_name: att.uploaded_by ? (userNameMap.get(att.uploaded_by) ?? null) : null,
+        });
+        attByCon.set(att.contract_id, list);
+      }
+    }
+
     const subs = ((subRes.data ?? []) as Subscription[]).map((s) => enrichSub(s, c.company_name));
     const grps = ((grpRes.data ?? []) as BoundWechatGroup[]).map((g) => ({
       ...g,
@@ -364,7 +386,7 @@ export async function getCustomer360(user: UserProfile, customerId: string): Pro
       followups,
       pool_logs: poolLogs,
       opportunities: opps,
-      contracts: (conRes.data ?? []) as Contract[],
+      contracts: conRows.map((row) => ({ ...row, attachments: attByCon.get(row.id) ?? [] })),
       subscriptions: subs,
       wechat_groups: grps,
       tasks: (taskRes.data ?? []) as CrmTask[],
@@ -465,6 +487,10 @@ export async function getCustomer360(user: UserProfile, customerId: string): Pro
           .filter((p) => p.contract_id === c.id)
           .sort((a, b) => b.paid_at.localeCompare(a.paid_at))
           .map((p) => ({ ...p, recorded_by_name: p.recorded_by ? (users.get(p.recorded_by)?.full_name ?? null) : null })),
+        attachments: (db.contract_attachments ?? [])
+          .filter((a) => a.contract_id === c.id)
+          .sort((a, b) => a.page_order - b.page_order || a.created_at.localeCompare(b.created_at))
+          .map((a) => ({ ...a, uploaded_by_name: a.uploaded_by ? (users.get(a.uploaded_by)?.full_name ?? null) : null })),
       }));
 
     const subscriptions = db.subscriptions.filter((s) => s.customer_id === cust.id).map((s) => enrichSub(s, cust.company_name));
@@ -1061,7 +1087,7 @@ export async function deleteOpportunity(user: UserProfile, oppId: string) {
 // =============================================================================
 // 3. 合同、分期回款与开票管理（修复越权校验 + 最小权限下拉）
 // =============================================================================
-function resolvePaymentApprovers(
+export function resolvePaymentApprovers(
   user: UserProfile,
   ownerId: string | null | undefined,
   teams: SalesTeam[],
@@ -1172,6 +1198,23 @@ export async function listContracts(user: UserProfile, params: { status?: string
     const pays = ((payRes.data ?? []) as PaymentRecord[])
       .filter((p) => visibleConIds.has(p.contract_id))
       .map((p) => ({ ...p, recorded_by_name: p.recorded_by ? (uNameMap.get(p.recorded_by) ?? null) : null }));
+    const attsByContract = new Map<string, ContractAttachment[]>();
+    if (visibleConIds.size > 0) {
+      const { data: attRows } = await supabase
+        .from('contract_attachments')
+        .select('*')
+        .in('contract_id', Array.from(visibleConIds))
+        .order('page_order', { ascending: true })
+        .order('created_at', { ascending: true });
+      for (const att of (attRows ?? []) as ContractAttachment[]) {
+        const list = attsByContract.get(att.contract_id) ?? [];
+        list.push({
+          ...att,
+          uploaded_by_name: att.uploaded_by ? (uNameMap.get(att.uploaded_by) ?? null) : null,
+        });
+        attsByContract.set(att.contract_id, list);
+      }
+    }
     const pendingByContract = new Map<string, PendingPaymentRequestSummary[]>();
     for (const rawTask of (pendingTaskRes.data ?? []) as CrmTask[]) {
       if (!rawTask.contract_id || !visibleConIds.has(rawTask.contract_id)) continue;
@@ -1192,6 +1235,7 @@ export async function listContracts(user: UserProfile, params: { status?: string
         owner_name: uNameMap.get(c.owner_id) ?? '',
         payments: pays.filter((p) => p.contract_id === c.id),
         pending_payment_requests: pendingByContract.get(c.id) ?? [],
+        attachments: attsByContract.get(c.id) ?? [],
       }))
       .filter((c) => !params.status || params.status === 'all' || c.status === params.status)
       .filter((c) => !kw || `${c.contract_no} ${c.title} ${c.company_name}`.toLowerCase().includes(kw));
@@ -1234,6 +1278,10 @@ export async function listContracts(user: UserProfile, params: { status?: string
           .sort((a, b) => b.created_at.localeCompare(a.created_at))
           .map((t) => mapPendingPaymentTask(t, uNameMap))
           .filter((x): x is PendingPaymentRequestSummary => x !== null),
+        attachments: (db.contract_attachments ?? [])
+          .filter((a) => a.contract_id === c.id)
+          .sort((a, b) => a.page_order - b.page_order || a.created_at.localeCompare(b.created_at))
+          .map((a) => ({ ...a, uploaded_by_name: a.uploaded_by ? (users.get(a.uploaded_by)?.full_name ?? null) : null })),
       }));
     const effective = items.filter((c) => c.status !== 'draft' && c.status !== 'terminated');
     const totalAmount = effective.reduce((s, c) => s + c.total_amount, 0);
@@ -1797,9 +1845,10 @@ export async function deleteContract(user: UserProfile, contractId: string) {
       }
     }
 
-    // 1. 删除合同（数据库外键 ON DELETE CASCADE 自动清除 payment_records 与 crm_tasks 回款确认待办）
+    // 1. 删除合同（数据库外键 ON DELETE CASCADE 自动清除 payment_records、crm_tasks、contract_attachments）
     const { error } = await service.from('contracts').delete().eq('id', contract.id);
     if (error) throw new HttpError(400, 'DB_ERROR', error.message);
+    await fs.rm(path.join(process.cwd(), 'data', 'signed-contracts', contract.id), { recursive: true, force: true }).catch(() => undefined);
 
     // 2. 清理关联商机（自动生成的赢单商机一并删除；手动商机若无其他回款合同则回退至报价谈判）
     let deletedAutoOpportunity = false;
@@ -1882,7 +1931,7 @@ export async function deleteContract(user: UserProfile, contractId: string) {
     };
   }
 
-  return withLocalDb((db) => {
+  return withLocalDb(async (db) => {
     const idx = db.contracts.findIndex((c) => c.id === contractId);
     if (idx === -1) throw new HttpError(404, 'NOT_FOUND', '合同不存在');
     const contract = db.contracts[idx];
@@ -1903,10 +1952,12 @@ export async function deleteContract(user: UserProfile, contractId: string) {
         targetSub.updated_at = now;
       }
     }
-    // 1. 删除合同及关联回款记录、回款确认待办
+    // 1. 删除合同及关联回款记录、回款确认待办、签约附件
     db.contracts.splice(idx, 1);
     db.payment_records = db.payment_records.filter((p) => p.contract_id !== contract.id);
     db.crm_tasks = db.crm_tasks.filter((t) => t.contract_id !== contract.id);
+    db.contract_attachments = (db.contract_attachments ?? []).filter((a) => a.contract_id !== contract.id);
+    await fs.rm(path.join(process.cwd(), 'data', 'signed-contracts', contract.id), { recursive: true, force: true }).catch(() => undefined);
 
     // 2. 清理关联商机
     let deletedAutoOpportunity = false;

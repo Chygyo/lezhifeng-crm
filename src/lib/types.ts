@@ -932,6 +932,21 @@ export interface ContractItem {
   amount: number;
 }
 
+export interface ContractAttachment {
+  id: string;
+  contract_id: string;
+  file_name: string;
+  original_name: string;
+  mime_type: string;
+  file_size: number;
+  storage_path: string;
+  preview_path?: string | null;
+  page_order: number;
+  uploaded_by: string | null;
+  uploaded_by_name?: string | null;
+  created_at: string;
+}
+
 export interface Contract {
   id: string;
   contract_no: string;
@@ -955,6 +970,216 @@ export interface Contract {
   updated_at: string;
   payments?: PaymentRecord[];
   pending_payment_requests?: PendingPaymentRequestSummary[];
+  attachments?: ContractAttachment[];
+}
+
+// =============================================================================
+// 上传签约合同自动录单类型（016）
+// =============================================================================
+
+export type ContractUploadSourceType = 'docx' | 'doc' | 'pdf' | 'images';
+export type ContractUploadParseEngine =
+  | 'docx_template'
+  | 'docx_ai_fallback'
+  | 'gemini_multimodal'
+  | 'openai_vision'
+  | 'pdf_text_ai';
+
+export interface ContractUploadWarning {
+  code: string;
+  level: 'warning' | 'error' | 'info';
+  message: string;
+}
+
+export interface ParsedContractItem {
+  sku_code: string | null;
+  raw_category?: string | null;
+  raw_config?: string | null;
+  unit?: string | null;
+  billing_mode: 'yearly' | 'one_time';
+  qty: number;
+  years: number | null;
+  billing_months: number | null;
+  is_addon: boolean;
+  unit_price: number;
+  amount: number;
+  needs_manual_mapping?: boolean;
+}
+
+export interface ParsedContractDraft {
+  contract_no: string | null;
+  signed_date: string | null;
+  start_date: string | null;
+  end_date: string | null;
+  party_a: {
+    company_name: string | null;
+    contact_name: string | null;
+    contact_phone: string | null;
+  };
+  party_b: {
+    company_name: string | null;
+    contact_name: string | null;
+    contact_phone: string | null;
+  };
+  items: ParsedContractItem[];
+  total_amount: number | null;
+  total_amount_rmb: string | null;
+  special_terms: string | null;
+}
+
+export interface ContractUploadStagingFile {
+  index: number;
+  original_name: string;
+  mime_type: string;
+  file_size: number;
+  has_preview_pdf: boolean;
+  preview_url: string;
+  download_url: string;
+}
+
+export interface ContractUploadCustomerMatch {
+  status: 'matched_owned' | 'matched_pool' | 'not_found' | 'conflict_other_owner';
+  message: string;
+  customer: {
+    id: string;
+    company_name: string;
+    pool_id: string;
+    pool_name: string;
+    pool_status: PoolStatus;
+    owner_id: string | null;
+    owner_name: string | null;
+    primary_contact_name: string | null;
+    primary_contact_phone: string | null;
+    missing_contact_name: boolean;
+    missing_contact_phone: boolean;
+  } | null;
+  conflict_owner_name?: string | null;
+  conflict_pool_name?: string | null;
+  active_subscriptions: Array<{
+    id: string;
+    contract_id: string | null;
+    product_code: string;
+    sku_code: string;
+    product_name: string;
+    quota_total: number;
+    quota_used: number;
+    end_at: string;
+    status: SubscriptionStatus;
+  }>;
+  candidate_customers: Array<{
+    id: string;
+    company_name: string;
+    pool_status: PoolStatus;
+    owner_id: string | null;
+    owner_name: string | null;
+    match_reason: string;
+  }>;
+}
+
+export interface ContractUploadContractMatch {
+  recommended_mode: 'create' | 'activate_draft' | 'attach_only';
+  contract_no_occupied_other_scope: boolean;
+  exact_contract: {
+    id: string;
+    contract_no: string;
+    title: string;
+    status: ContractStatus;
+    customer_id: string;
+    company_name: string;
+    owner_id: string;
+    owner_name: string;
+    total_amount: number;
+    paid_amount: number;
+    start_date: string | null;
+    end_date: string | null;
+  } | null;
+  matched_drafts: Array<{
+    id: string;
+    contract_no: string;
+    title: string;
+    customer_id: string;
+    company_name: string;
+    owner_id: string;
+    owner_name: string;
+    total_amount: number;
+    created_at: string;
+  }>;
+}
+
+export interface ContractUploadOwnerOption {
+  id: string;
+  full_name: string;
+  role: AppRole;
+  phone: string | null;
+  team_id: string | null;
+  team_name: string | null;
+}
+
+export interface ContractUploadParseResponse {
+  session_id: string;
+  source_type: ContractUploadSourceType;
+  parse_engine: ContractUploadParseEngine;
+  engine_label: string;
+  ai_model: string | null;
+  files: ContractUploadStagingFile[];
+  parsed: ParsedContractDraft;
+  warnings: ContractUploadWarning[];
+  customer_match: ContractUploadCustomerMatch;
+  contract_match: ContractUploadContractMatch;
+  recommended_owner_id: string | null;
+  recommended_owner_reason: string | null;
+  owner_options: ContractUploadOwnerOption[];
+  payment_approvers: PaymentApproverOption[];
+  products: ProductSku[];
+}
+
+export interface ContractUploadCommitItemInput {
+  sku_code: string;
+  qty: number;
+  years?: number | null;
+  billing_months?: number | null;
+  is_addon?: boolean;
+  addon_target_subscription_id?: string | null;
+  unit_price: number;
+  amount?: number;
+  category?: string;
+  config_label?: string;
+  unit?: string;
+  billing_mode?: 'yearly' | 'one_time';
+}
+
+export interface ContractUploadCommitPayload {
+  session_id: string;
+  mode: 'create' | 'activate_draft' | 'attach_only';
+  target_contract_id?: string | null;
+  file_order?: number[];
+  // 客户关联与归属
+  customer_action?: 'bind_existing' | 'claim_pool' | 'create_new';
+  customer_id?: string | null;
+  owner_id?: string | null;
+  reassign_customer_owner?: boolean;
+  fill_missing_contact?: boolean;
+  company_name?: string;
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  // 合同信息
+  contract_no?: string | null;
+  title?: string;
+  signed_date?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  items?: ContractUploadCommitItemInput[];
+  total_amount?: number;
+  special_terms?: string | null;
+  // 可选联动回款
+  optional_payment?: {
+    enabled: boolean;
+    amount: number;
+    payment_method: PaymentMethod;
+    paid_at: string;
+    assignee_id?: string | null;
+    remark?: string | null;
+  } | null;
 }
 
 export interface PaymentRecord {
@@ -1280,4 +1505,331 @@ export const TASK_PRIORITY_LABELS: Record<TaskPriority, string> = {
   high: '高优',
   medium: '普通',
   low: '低优',
+};
+
+// =============================================================================
+// 智能外呼中心类型（017：空接口插件架构 + AI 批量扫公海 + 人工一键外呼）
+// =============================================================================
+
+export type OutboundProviderType =
+  | 'unconfigured'
+  | 'mock_simulator'
+  | 'dianxianyun'
+  | 'aliyun_vms'
+  | 'custom_http';
+
+export interface OutboundTimeWindow {
+  start: string; // '09:00'
+  end: string;   // '12:00'
+}
+
+export interface StoredOutboundConfig {
+  provider_type: OutboundProviderType;
+  enabled: boolean;
+  api_base_url: string | null;
+  app_id: string | null;
+  api_key: string | null;
+  api_secret: string | null;
+  webhook_secret: string | null;
+  default_caller_number: string | null;
+  allowed_time_windows: OutboundTimeWindow[];
+  cooldown_days: number;
+  max_concurrency: number;
+  extra_config: Record<string, unknown>;
+  updated_by?: string | null;
+  updated_at?: string;
+}
+
+export interface OutboundConfigView {
+  provider_type: OutboundProviderType;
+  provider_label: string;
+  is_placeholder: boolean;
+  enabled: boolean;
+  api_base_url: string | null;
+  app_id: string | null;
+  has_api_key: boolean;
+  api_key_masked: string | null;
+  has_api_secret: boolean;
+  api_secret_masked: string | null;
+  has_webhook_secret: boolean;
+  webhook_secret_masked: string | null;
+  default_caller_number: string | null;
+  allowed_time_windows: OutboundTimeWindow[];
+  cooldown_days: number;
+  max_concurrency: number;
+  webhook_url_path: string;
+  updated_at: string | null;
+}
+
+export interface OutboundSeatBinding {
+  id: string;
+  user_id: string;
+  user_name?: string;
+  user_role?: AppRole;
+  seat_no: string;
+  caller_number: string | null;
+  ext_number: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OutboundScriptNode {
+  key: string;
+  title: string;
+  prompt: string;
+  keywords_positive?: string[];
+  keywords_negative?: string[];
+}
+
+export interface OutboundScriptTierRules {
+  a_min_duration?: number;
+  b_min_duration?: number;
+  a_keywords?: string[];
+  b_keywords?: string[];
+}
+
+export interface OutboundScript {
+  id: string;
+  name: string;
+  category: string;
+  target_product: string | null;
+  opening_text: string;
+  nodes: OutboundScriptNode[];
+  tier_rules: OutboundScriptTierRules;
+  external_script_id: string | null;
+  is_active: boolean;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type OutboundCampaignStatus = 'draft' | 'running' | 'paused' | 'completed' | 'stopped';
+export type OutboundHighIntentAction = 'pool_only' | 'create_task' | 'auto_assign';
+
+export interface OutboundCampaign {
+  id: string;
+  name: string;
+  pool_id: string | null;
+  pool_name?: string | null;
+  team_id: string | null;
+  script_id: string | null;
+  script_name?: string | null;
+  external_task_id: string | null;
+  status: OutboundCampaignStatus;
+  filter_snapshot: Record<string, unknown>;
+  allowed_time_windows: OutboundTimeWindow[];
+  max_retry_count: number;
+  retry_interval_minutes: number;
+  high_intent_action: OutboundHighIntentAction;
+  high_intent_assignee_id: string | null;
+  high_intent_assignee_name?: string | null;
+  auto_archive_invalid: boolean;
+  total_targets: number;
+  completed_count: number;
+  connected_count: number;
+  high_intent_count: number;
+  created_by: string | null;
+  created_by_name?: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type OutboundTargetStatus =
+  | 'pending'
+  | 'calling'
+  | 'connected'
+  | 'no_answer'
+  | 'failed'
+  | 'skipped_dnc'
+  | 'completed';
+
+export interface OutboundCampaignTarget {
+  id: string;
+  campaign_id: string;
+  customer_id: string;
+  contact_id: string | null;
+  company_name: string;
+  contact_name: string | null;
+  phone_masked?: string;
+  phone?: string;
+  status: OutboundTargetStatus;
+  attempt_count: number;
+  last_call_id: string | null;
+  last_disposition: CallDisposition | null;
+  detected_tier: CustomerTier | null;
+  ai_summary_text: string | null;
+  last_called_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type CallStatus =
+  | 'initiated'
+  | 'ringing'
+  | 'connected'
+  | 'no_answer'
+  | 'busy'
+  | 'failed'
+  | 'rejected'
+  | 'completed';
+
+export type CallDisposition =
+  | 'interested_a'
+  | 'interested_b'
+  | 'low_c'
+  | 'no_interest_d'
+  | 'rejected_dnc'
+  | 'invalid_number'
+  | 'no_answer'
+  | 'callback_requested'
+  | 'other';
+
+export interface CallTranscriptTurn {
+  speaker: 'ai' | 'agent' | 'customer';
+  text: string;
+  time_sec?: number;
+}
+
+export interface CallAiSummary {
+  summary: string;
+  pain_points: string[];
+  intended_products: string[];
+  suggested_tier: CustomerTier | null;
+  next_follow_suggestion: string | null;
+  source?: 'ai' | 'rule_engine';
+}
+
+export interface CallRecord {
+  id: string;
+  external_call_id: string | null;
+  provider_type: OutboundProviderType;
+  direction: 'outbound' | 'inbound';
+  call_mode: 'manual' | 'ai_bot';
+  campaign_id: string | null;
+  campaign_name?: string | null;
+  campaign_target_id: string | null;
+  customer_id: string | null;
+  contact_id: string | null;
+  operator_id: string | null;
+  operator_name?: string | null;
+  company_name: string | null;
+  contact_name: string | null;
+  phone_masked: string;
+  caller_number: string | null;
+  status: CallStatus;
+  disposition: CallDisposition | null;
+  duration_sec: number;
+  recording_url: string | null;
+  transcript: CallTranscriptTurn[];
+  ai_summary: CallAiSummary | null;
+  detected_tier: CustomerTier | null;
+  followup_id: string | null;
+  started_at: string;
+  ended_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CallDncRecord {
+  id: string;
+  phone: string;
+  phone_masked?: string;
+  customer_id: string | null;
+  company_name: string | null;
+  source: 'manual' | 'ai_opt_out' | 'invalid_number' | 'complaint';
+  reason: string | null;
+  added_by: string | null;
+  added_by_name?: string | null;
+  created_at: string;
+}
+
+export interface HighIntentLeadItem {
+  customer_id: string;
+  company_name: string;
+  pool_id: string;
+  pool_name: string;
+  pool_status: PoolStatus;
+  owner_id: string | null;
+  owner_name: string | null;
+  tier: CustomerTier | null;
+  intended_products: string[];
+  contact_name: string | null;
+  phone_masked: string;
+  can_claim: boolean;
+  latest_call_id: string;
+  latest_call_mode: 'manual' | 'ai_bot';
+  latest_duration_sec: number;
+  latest_disposition: CallDisposition | null;
+  latest_ai_summary: CallAiSummary | null;
+  latest_transcript: CallTranscriptTurn[];
+  latest_called_at: string;
+}
+
+export interface OutboundOverviewStats {
+  provider_type: OutboundProviderType;
+  provider_label: string;
+  is_placeholder: boolean;
+  enabled: boolean;
+  total_calls: number;
+  connected_calls: number;
+  connect_rate: number;
+  high_intent_count: number;
+  high_intent_in_pool_count: number;
+  running_campaigns_count: number;
+  dnc_count: number;
+}
+
+export const OUTBOUND_PROVIDER_LABELS: Record<OutboundProviderType, string> = {
+  unconfigured: '未接入（空接口占位）',
+  mock_simulator: '内置仿真测试通道（演示体验）',
+  dianxianyun: '电线云智能外呼（预留空接口）',
+  aliyun_vms: '阿里云智能外呼/云呼叫中心（预留空接口）',
+  custom_http: '通用标准 HTTP 外呼协议',
+};
+
+export const OUTBOUND_CAMPAIGN_STATUS_LABELS: Record<OutboundCampaignStatus, string> = {
+  draft: '待启动',
+  running: '执行中',
+  paused: '已暂停',
+  completed: '已完成',
+  stopped: '已终止',
+};
+
+export const OUTBOUND_HIGH_INTENT_ACTION_LABELS: Record<OutboundHighIntentAction, string> = {
+  pool_only: '仅入高意向池（待销售认领）',
+  create_task: '自动创建高优跟进待办',
+  auto_assign: '自动认领并指派给指定销售',
+};
+
+export const CALL_DISPOSITION_LABELS: Record<CallDisposition, string> = {
+  interested_a: '高意向（A）',
+  interested_b: '中意向（B）',
+  low_c: '低意向（C）',
+  no_interest_d: '无意向（D）',
+  rejected_dnc: '明确拒绝（已加黑）',
+  invalid_number: '空号/停机',
+  no_answer: '未接听/占线',
+  callback_requested: '要求回电',
+  other: '其他',
+};
+
+export const CALL_STATUS_LABELS: Record<CallStatus, string> = {
+  initiated: '发起中',
+  ringing: '振铃中',
+  connected: '通话中',
+  no_answer: '未接听',
+  busy: '占线',
+  failed: '呼叫失败',
+  rejected: '被拒接',
+  completed: '已挂断完成',
+};
+
+export const DNC_SOURCE_LABELS: Record<CallDncRecord['source'], string> = {
+  manual: '手工拉黑',
+  ai_opt_out: 'AI 识别拒接',
+  invalid_number: '空号/停机',
+  complaint: '投诉敏感',
 };

@@ -20,6 +20,15 @@ const JSONB_COLUMNS = new Set<string>([
   'webhook_idempotency_keys.response_json',
   'import_mapping_templates.headers',
   'import_mapping_templates.mappings',
+  'outbound_provider_configs.allowed_time_windows',
+  'outbound_provider_configs.extra_config',
+  'outbound_scripts.nodes',
+  'outbound_scripts.tier_rules',
+  'outbound_campaigns.filter_snapshot',
+  'outbound_campaigns.allowed_time_windows',
+  'call_records.transcript',
+  'call_records.ai_summary',
+  'call_records.raw_payload',
 ]);
 
 function quoteIdent(name: string): string {

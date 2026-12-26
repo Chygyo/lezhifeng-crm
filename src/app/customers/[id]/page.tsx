@@ -24,8 +24,12 @@ import {
   Link2,
   Unlink,
   CheckCircle2,
+  Paperclip,
+  PhoneCall,
 } from 'lucide-react';
 import { useAuth } from '@/components/AppShell';
+import { ContractAttachmentsModal } from '@/components/contracts/ContractAttachmentsModal';
+import { useOutbound } from '@/components/outbound/OutboundContext';
 import {
   IntendedProductTagEditor,
   IntendedProductTagPicker,
@@ -64,6 +68,7 @@ export default function Customer360Page() {
   const router = useRouter();
   const customerId = params?.id;
   const { user, refreshKey } = useAuth();
+  const { dialCustomer } = useOutbound();
   const canClaim = Boolean(user && ['boss', 'admin', 'sales_manager', 'sales'].includes(user.role));
   const isSubManager = Boolean(user && ['boss', 'admin', 'sales_manager'].includes(user.role));
   const [deletingCustomer, setDeletingCustomer] = useState(false);
@@ -113,6 +118,7 @@ export default function Customer360Page() {
   // 内联登记绑定微信群表单
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
+  const [attachmentsContractId, setAttachmentsContractId] = useState<string | null>(null);
   const [groupForm, setGroupForm] = useState({
     group_name: '',
     group_id: '',
@@ -1034,6 +1040,21 @@ export default function Customer360Page() {
                         <Lock className="w-3 h-3" /> 已脱敏
                       </span>
                     )}
+                    {ct.phone && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void dialCustomer({
+                            customer_id: cust.id,
+                            contact_id: ct.id,
+                            company_name: cust.company_name,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#bdd8ff] bg-[#eef5ff] text-[#2573e8] hover:bg-[#dbe9ff] font-sans text-[12px] font-medium"
+                      >
+                        <PhoneCall className="w-3 h-3" /> 一键外呼
+                      </button>
+                    )}
                     {ct.wechat_id && <span className="text-slate-400 font-sans">微信：{ct.wechat_id}</span>}
                   </div>
                 </div>
@@ -1203,12 +1224,28 @@ export default function Customer360Page() {
           ) : (
             data.contracts.map((c) => (
               <div key={c.id} className="p-4 rounded-lg border border-slate-200 text-xs space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div>
                     <span className="font-mono text-slate-400 mr-2">{c.contract_no}</span>
                     <span className="font-semibold text-slate-900">{c.title}</span>
                   </div>
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">{CONTRACT_STATUS_LABELS[c.status]}</span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAttachmentsContractId(c.id)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] font-medium ${
+                        (c.attachments?.length ?? 0) > 0
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Paperclip className="w-3 h-3" />
+                      {(c.attachments?.length ?? 0) > 0
+                        ? `签约件 (${c.attachments!.length})`
+                        : '上传签约件'}
+                    </button>
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">{CONTRACT_STATUS_LABELS[c.status]}</span>
+                  </div>
                 </div>
                 <div className="flex gap-6 text-slate-600">
                   <span>合同额：<strong>¥{c.total_amount.toLocaleString()}</strong></span>
@@ -1218,6 +1255,20 @@ export default function Customer360Page() {
               </div>
             ))
           )}
+          {attachmentsContractId && user && (() => {
+            const target = data.contracts.find((row) => row.id === attachmentsContractId);
+            if (!target) return null;
+            return (
+              <ContractAttachmentsModal
+                contract={target}
+                userRole={user.role}
+                userId={user.id}
+                onClose={() => setAttachmentsContractId(null)}
+                onChanged={() => void fetchData()}
+                onToast={showToast}
+              />
+            );
+          })()}
         </div>
       )}
 

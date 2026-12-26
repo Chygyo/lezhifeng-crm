@@ -23,6 +23,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useAuth } from '@/components/AppShell';
+import { OutboundAdminPanel } from '@/components/admin/OutboundAdminPanel';
 import { formatDateTime } from '@/lib/mask';
 import {
   ACTION_LABELS,
@@ -53,8 +54,10 @@ function AdminPoolPageInner() {
   const searchParams = useSearchParams();
   const { user, refreshKey } = useAuth();
   const initialTab = searchParams.get('tab');
-  const [tab, setTab] = useState<'rules' | 'dispatch' | 'logs' | 'team'>(
-    initialTab === 'dispatch' || initialTab === 'logs' || initialTab === 'team' ? initialTab : 'rules',
+  const [tab, setTab] = useState<'rules' | 'dispatch' | 'logs' | 'team' | 'outbound'>(
+    initialTab === 'dispatch' || initialTab === 'logs' || initialTab === 'team' || initialTab === 'outbound'
+      ? initialTab
+      : 'rules',
   );
 
   useEffect(() => {
@@ -405,6 +408,7 @@ function AdminPoolPageInner() {
           ['dispatch', '客户调度与离职交接', ArrowLeftRight],
           ['logs', '全量流转审计日志', ScrollText],
           ['team', '团队成员与权限', Users],
+          ['outbound', '外呼接口与坐席', Play],
         ] as const).map(([key, label, Icon]) => (
           <button
             key={key}
@@ -1489,6 +1493,10 @@ function AdminPoolPageInner() {
             </div>
           )}
         </div>
+      )}
+      {/* Tab 5: 外呼接口与坐席配置 */}
+      {tab === 'outbound' && (
+        <OutboundAdminPanel isAdmin={Boolean(user && (user.role === 'boss' || user.role === 'admin'))} />
       )}
     </div>
   );

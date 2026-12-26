@@ -34,6 +34,11 @@ export interface AiJsonCallResult<T> {
   latency_ms: number;
 }
 
+export interface AiMultimodalPart {
+  mimeType: string; // 'application/pdf' | 'image/jpeg' | 'image/png' | 'image/webp'
+  dataBase64: string;
+}
+
 export function detectGeminiKeyMode(provider: AiProviderType, apiKey: string | null | undefined): GeminiKeyMode {
   if (provider !== 'gemini') return 'custom';
   if (!apiKey) return 'developer_api';
@@ -426,6 +431,214 @@ export async function callAiJson<T>(
         const isAuthError = /401|403|API_KEY_INVALID|PERMISSION_DENIED|UNAUTHENTICATED/i.test(msg);
         if (isAuthError) break;
         await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+  }
+
+  return {
+    result: null,
+    errorSummary: sanitizeErrorMessage(lastError, cfg.api_key),
+  };
+}
+
+async function invokeMultimodalRawJsonText(
+  cfg: ResolvedAiConfig,
+  systemPrompt: string,
+  userPrompt: string,
+  parts: AiMultimodalPart[],
+  overrideTimeoutMs?: number,
+  responseJsonSchema?: Record<string, unknown>,
+): Promise<string> {
+  const timeoutMs = Math.max(overrideTimeoutMs ?? cfg.timeout_ms, 60000);
+  if (!cfg.api_key && cfg.provider_type !== 'custom_http') {
+    throw new Error('未配置 API Key');
+  }
+
+  if (cfg.provider_type === 'gemini') {
+    const apiKey = cfg.api_key!.trim();
+    const runGemini = async (vertexai: boolean): Promise<string> => {
+      const client = vertexai
+        ? new GoogleGenAI({ vertexai: true, apiKey })
+        : new GoogleGenAI({ apiKey });
+      const callPromise = client.models.generateContent({
+        model: cfg.model || DEFAULT_GEMINI_MODEL,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              ...parts.map((p) => ({
+                inlineData: { mimeType: p.mimeType, data: p.dataBase64 },
+              })),
+              { text: userPrompt },
+            ],
+          },
+        ],
+        config: {
+          systemInstruction: systemPrompt,
+          responseMimeType: 'application/json',
+          ...(responseJsonSchema ? { responseJsonSchema } : {}),
+          temperature: 0.1,
+        },
+      });
+      const resp = await withTimeout(callPromise, timeoutMs);
+      const text = resp.text ?? '';
+      if (!text.trim()) {
+        throw new Error('Gemini 多模态返回内容为空');
+      }
+      return text;
+    };
+
+    try {
+      return await runGemini(false);
+    } catch (err) {
+      const msg = String(err instanceof Error ? err.message : err);
+      if (apiKey.startsWith('AQ.') && /401|403|API_KEY_INVALID|UNAUTHENTICATED|PERMISSION_DENIED/i.test(msg)) {
+        return await runGemini(true);
+      }
+      throw err;
+    }
+  }
+
+  if (cfg.provider_type === 'openai_compatible') {
+    if (parts.some((p) => p.mimeType === 'application/pdf')) {
+      throw new Error('当前 OpenAI 兼容接口不支持直接上传 PDF，请切换为 Gemini 模型或使用电子 PDF 文本提取模式');
+    }
+    const baseUrl = (cfg.base_url || 'https://api.openai.com/v1').replace(/\/$/, '');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.api_key}`,
+        },
+        body: JSON.stringify({
+          model: cfg.model || DEFAULT_OPENAI_MODEL,
+          response_format: { type: 'json_object' },
+          temperature: 0.1,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: userPrompt },
+                ...parts.map((p) => ({
+                  type: 'image_url',
+                  image_url: { url: `data:${p.mimeType};base64,${p.dataBase64}` },
+                })),
+              ],
+            },
+          ],
+        }),
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        const bodyText = await resp.text().catch(() => '');
+        throw new Error(`HTTP ${resp.status}: ${bodyText.slice(0, 180)}`);
+      }
+      const json = (await resp.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const content = json.choices?.[0]?.message?.content ?? '';
+      if (!content.trim()) throw new Error('OpenAI 兼容视觉接口返回内容为空');
+      return content;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (!cfg.base_url) {
+    throw new Error('自定义 HTTP 接口未填写 Endpoint URL');
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (cfg.api_key) {
+      headers.Authorization = `Bearer ${cfg.api_key}`;
+    }
+    const resp = await fetch(cfg.base_url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: cfg.model,
+        system_prompt: systemPrompt,
+        user_prompt: userPrompt,
+        attachments: parts,
+      }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      const bodyText = await resp.text().catch(() => '');
+      throw new Error(`HTTP ${resp.status}: ${bodyText.slice(0, 180)}`);
+    }
+    const raw = await resp.text();
+    try {
+      const parsed = JSON.parse(raw) as { content?: string; text?: string; result?: unknown; data?: unknown };
+      if (typeof parsed.content === 'string') return parsed.content;
+      if (typeof parsed.text === 'string') return parsed.text;
+      if (parsed.result !== undefined) return typeof parsed.result === 'string' ? parsed.result : JSON.stringify(parsed.result);
+      if (parsed.data !== undefined) return typeof parsed.data === 'string' ? parsed.data : JSON.stringify(parsed.data);
+    } catch {
+      // return raw string directly
+    }
+    return raw;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function callAiMultimodalJson<T>(
+  systemPrompt: string,
+  userPrompt: string,
+  parts: AiMultimodalPart[],
+  opts?: { timeoutMs?: number; retries?: number; responseJsonSchema?: Record<string, unknown> },
+): Promise<{ result: AiJsonCallResult<T> | null; errorSummary: string | null }> {
+  const cfg = await getStoredAiConfig();
+  if (!cfg.enabled) {
+    return { result: null, errorSummary: 'AI 模型未启用' };
+  }
+  if (!cfg.api_key && cfg.provider_type !== 'custom_http') {
+    return { result: null, errorSummary: '未配置 API Key' };
+  }
+
+  const finalSystem = cfg.custom_prompt
+    ? `${systemPrompt}\n\n补充业务规则：\n${cfg.custom_prompt}`
+    : systemPrompt;
+
+  const retries = opts?.retries ?? 1;
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const startedAt = Date.now();
+    try {
+      const rawText = await invokeMultimodalRawJsonText(
+        cfg,
+        finalSystem,
+        userPrompt,
+        parts,
+        opts?.timeoutMs,
+        opts?.responseJsonSchema,
+      );
+      const cleaned = stripJsonFences(rawText);
+      const parsed = JSON.parse(cleaned) as T;
+      return {
+        result: {
+          data: parsed,
+          provider: cfg.provider_type,
+          model: cfg.model,
+          latency_ms: Date.now() - startedAt,
+        },
+        errorSummary: null,
+      };
+    } catch (err) {
+      lastError = err;
+      if (attempt < retries) {
+        const msg = String(err instanceof Error ? err.message : err);
+        const isAuthError = /401|403|API_KEY_INVALID|PERMISSION_DENIED|UNAUTHENTICATED|不支持直接上传 PDF/i.test(msg);
+        if (isAuthError) break;
+        await new Promise((r) => setTimeout(r, 500));
       }
     }
   }
