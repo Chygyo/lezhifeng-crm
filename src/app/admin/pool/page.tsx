@@ -20,6 +20,7 @@ import {
   RefreshCw,
   X,
   UserPlus,
+  Trash2,
 } from 'lucide-react';
 import { useAuth } from '@/components/AppShell';
 import { formatDateTime } from '@/lib/mask';
@@ -84,7 +85,7 @@ function AdminPoolPageInner() {
     team_id: string;
     role: AppRole;
     password: string;
-  }>({ full_name: '', phone: '', department: '销售一部', team_id: '', role: 'sales', password: '' });
+  }>({ full_name: '', phone: '', department: '', team_id: '', role: 'sales', password: '' });
   const [resetTarget, setResetTarget] = useState<{ id: string; full_name: string } | null>(null);
   const [resetPwd, setResetPwd] = useState('');
   const [resetting, setResetting] = useState(false);
@@ -99,6 +100,11 @@ function AdminPoolPageInner() {
   const [logAction, setLogAction] = useState<PoolAction | ''>('');
   const [toast, setToast] = useState<string | null>(null);
   const [creatingPool, setCreatingPool] = useState(false);
+  const [deletingPool, setDeletingPool] = useState<CustomerPool | null>(null);
+  const [deletePoolMode, setDeletePoolMode] = useState<'migrate' | 'delete_in_pool'>('migrate');
+  const [deleteTargetPoolId, setDeleteTargetPoolId] = useState('');
+  const [deletePoolReason, setDeletePoolReason] = useState('');
+  const [deletingPoolBusy, setDeletingPoolBusy] = useState(false);
   const [newPool, setNewPool] = useState({
     code: '',
     name: '',
@@ -194,6 +200,9 @@ function AdminPoolPageInner() {
   }
 
   const isAdmin = Boolean(user && ['boss', 'admin'].includes(user.role));
+  const isSalesManager = user?.role === 'sales_manager';
+  const unpooledManagedTeams = salesTeams.filter((t) => !pools.some((p) => p.team_id === t.id));
+  const canCreatePool = isAdmin || (isSalesManager && unpooledManagedTeams.length > 0);
 
   const updatePoolField = (id: string, field: keyof CustomerPool, value: unknown) => {
     setPools((prev) => prev.map((p) => (p.id === id ? { ...p, [field]: value } : p)));
@@ -243,6 +252,56 @@ function AdminPoolPageInner() {
     setCreatingPool(false);
     setNewPool({ ...newPool, code: '', name: '', description: '' });
     fetchDispatchData();
+  };
+
+  const openDeletePoolModal = (pool: CustomerPool) => {
+    const others = pools.filter((item) => item.id !== pool.id);
+    const defaultTarget = others.find((item) => item.code === 'default_pool') ?? others[0];
+    setDeletingPool(pool);
+    setDeletePoolMode('migrate');
+    setDeleteTargetPoolId(defaultTarget?.id || '');
+    setDeletePoolReason('');
+  };
+
+  const handleConfirmDeletePool = async () => {
+    if (!deletingPool) return;
+    setDeletingPoolBusy(true);
+    try {
+      const res = await fetch(`/api/admin/pools/${deletingPool.id}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: deletePoolMode,
+          target_pool_id: deleteTargetPoolId || null,
+          reason: deletePoolReason.trim() || undefined,
+        }),
+      });
+      const json = (await res.json()) as {
+        message?: string;
+        migrated_count?: number;
+        deleted_customer_count?: number;
+        target_pool_name?: string;
+      };
+      if (!res.ok) {
+        showToast(json.message || '删除客户池失败');
+        return;
+      }
+      if (deletePoolMode === 'delete_in_pool') {
+        showToast(
+          `已删除分池「${deletingPool.name}」，并一并软删除 ${json.deleted_customer_count ?? 0} 家公海客户`,
+        );
+      } else {
+        showToast(
+          `已删除分池「${deletingPool.name}」，${json.migrated_count ?? 0} 家客户已迁移至「${json.target_pool_name || '目标分池'}」`,
+        );
+      }
+      setDeletingPool(null);
+      setDeletePoolReason('');
+      fetchDispatchData();
+      fetchLogs();
+    } finally {
+      setDeletingPoolBusy(false);
+    }
   };
 
   const handleRunReclaim = async () => {
@@ -364,25 +423,38 @@ function AdminPoolPageInner() {
       {/* Tab 1: 规则配置 */}
       {tab === 'rules' && (
         <div className="space-y-4">
-          {isAdmin && (
+          {canCreatePool && (
             <div className="flex justify-end">
               <button
-                onClick={() => setCreatingPool((v) => !v)}
+                onClick={() => {
+                  const nextOpen = !creatingPool;
+                  setCreatingPool(nextOpen);
+                  if (nextOpen && !isAdmin && unpooledManagedTeams[0]) {
+                    setNewPool((prev) => ({ ...prev, team_id: unpooledManagedTeams[0].id }));
+                  }
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-medium hover:bg-indigo-100"
               >
-                <Plus className="w-4 h-4" /> 新建客户分池
+                <Plus className="w-4 h-4" /> {isAdmin ? '新建客户分池' : '新建本团队专属池'}
               </button>
             </div>
           )}
 
           {creatingPool && (
             <form onSubmit={handleCreatePool} className="bg-white rounded-xl border border-indigo-200 p-5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div className="col-span-2 sm:col-span-4 font-semibold text-sm text-indigo-900">新建客户分池</div>
+              <div className="col-span-2 sm:col-span-4 font-semibold text-sm text-indigo-900">
+                {isAdmin ? '新建客户分池' : '新建本团队专属客户池'}
+              </div>
               <input required placeholder="编码(如 xiamen_pool)" value={newPool.code} onChange={(e) => setNewPool({ ...newPool, code: e.target.value })} className="px-3 py-2 border border-slate-200 rounded-lg font-mono" />
               <input required placeholder="分池名称" value={newPool.name} onChange={(e) => setNewPool({ ...newPool, name: e.target.value })} className="px-3 py-2 border border-slate-200 rounded-lg" />
-              <select value={newPool.team_id} onChange={(e) => setNewPool({ ...newPool, team_id: e.target.value })} className="px-3 py-2 border border-slate-200 rounded-lg bg-white">
-                <option value="">公司公共池（全员可见）</option>
-                {salesTeams.map((t) => (
+              <select
+                required={!isAdmin}
+                value={newPool.team_id}
+                onChange={(e) => setNewPool({ ...newPool, team_id: e.target.value })}
+                className="px-3 py-2 border border-slate-200 rounded-lg bg-white"
+              >
+                {isAdmin && <option value="">公司公共池（全员可见）</option>}
+                {(isAdmin ? salesTeams : unpooledManagedTeams).map((t) => (
                   <option key={t.id} value={t.id}>绑定团队：{t.name}</option>
                 ))}
               </select>
@@ -414,15 +486,26 @@ function AdminPoolPageInner() {
             </form>
           )}
 
-          {pools.map((p) => (
+          {pools.map((p) => {
+            const canManageThisPool = Boolean(isAdmin || p.can_manage);
+            return (
             <div key={p.id} className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="font-semibold text-sm text-slate-900">{p.name}</h3>
-                    <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-500">{p.code}</span>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {canManageThisPool ? (
+                      <input
+                        value={p.name}
+                        onChange={(e) => updatePoolField(p.id, 'name', e.target.value)}
+                        className="font-semibold text-sm text-slate-900 px-2 py-0.5 rounded border border-transparent hover:border-slate-200 focus:border-indigo-400 focus:outline-none bg-transparent"
+                        title="点击编辑分池名称"
+                      />
+                    ) : (
+                      <h3 className="font-semibold text-sm text-slate-900">{p.name}</h3>
+                    )}
+                    <span className="font-mono text-[13px] px-2 py-0.5 rounded bg-slate-100 text-slate-500">{p.code}</span>
                     <span
-                      className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
+                      className={`text-[12px] px-2 py-0.5 rounded-full font-medium ${
                         p.team_id
                           ? 'bg-violet-50 text-violet-700 border border-violet-200'
                           : 'bg-sky-50 text-sky-700 border border-sky-200'
@@ -430,55 +513,222 @@ function AdminPoolPageInner() {
                     >
                       {p.team_id ? `团队专属池 · ${p.team_name || '已绑定'}` : '公司公共池'}
                     </span>
+                    <span className="text-[12px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      公海 {p.in_pool_count ?? 0} 家
+                    </span>
+                    <span className="text-[12px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                      私海/保护 {p.claimed_count ?? 0} 家
+                    </span>
                   </div>
-                  <p className="text-xs text-slate-500 mt-0.5">{p.description}</p>
+                  {canManageThisPool ? (
+                    <input
+                      value={p.description ?? ''}
+                      onChange={(e) => updatePoolField(p.id, 'description', e.target.value)}
+                      placeholder="添加分池说明..."
+                      className="text-xs text-slate-500 mt-1 w-full max-w-xl px-2 py-0.5 rounded border border-transparent hover:border-slate-200 focus:border-indigo-400 focus:outline-none bg-transparent"
+                    />
+                  ) : (
+                    <p className="text-xs text-slate-500 mt-0.5">{p.description}</p>
+                  )}
                 </div>
-                {isAdmin && (
-                  <button
-                    onClick={() => savePoolRule(p)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700"
-                  >
-                    <Save className="w-3.5 h-3.5" /> 保存规则
-                  </button>
+                {canManageThisPool ? (
+                  <div className="flex items-center gap-2">
+                    {p.code === 'default_pool' ? (
+                      <span className="text-[13px] px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-400">
+                        默认总池不可删
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openDeletePoolModal(p)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50/70 text-rose-700 text-xs font-medium hover:bg-rose-100"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> 删除分池
+                      </button>
+                    )}
+                    <button
+                      onClick={() => savePoolRule(p)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700"
+                    >
+                      <Save className="w-3.5 h-3.5" /> 保存规则
+                    </button>
+                  </div>
+                ) : (
+                  <span className="text-[13px] px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500">
+                    公司公共池 · 仅查看
+                  </span>
                 )}
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 text-xs">
                 <label className="space-y-1">
                   <span className="text-slate-500">普通销售上限</span>
-                  <input disabled={!isAdmin} type="number" min={0} value={p.max_hold_count} onChange={(e) => updatePoolField(p.id, 'max_hold_count', Number(e.target.value))} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 disabled:bg-slate-50" />
+                  <input disabled={!canManageThisPool} type="number" min={0} value={p.max_hold_count} onChange={(e) => updatePoolField(p.id, 'max_hold_count', Number(e.target.value))} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 disabled:bg-slate-50" />
                 </label>
                 <label className="space-y-1">
                   <span className="text-slate-500">主管独立上限</span>
-                  <input disabled={!isAdmin} type="number" min={0} value={p.manager_max_hold_count ?? 80} onChange={(e) => updatePoolField(p.id, 'manager_max_hold_count', Number(e.target.value))} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 disabled:bg-slate-50" />
+                  <input disabled={!canManageThisPool} type="number" min={0} value={p.manager_max_hold_count ?? 80} onChange={(e) => updatePoolField(p.id, 'manager_max_hold_count', Number(e.target.value))} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 disabled:bg-slate-50" />
                 </label>
                 <label className="space-y-1">
                   <span className="text-slate-500">每日认领上限</span>
-                  <input disabled={!isAdmin} type="number" min={0} value={p.daily_claim_limit} onChange={(e) => updatePoolField(p.id, 'daily_claim_limit', Number(e.target.value))} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 disabled:bg-slate-50" />
+                  <input disabled={!canManageThisPool} type="number" min={0} value={p.daily_claim_limit} onChange={(e) => updatePoolField(p.id, 'daily_claim_limit', Number(e.target.value))} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 disabled:bg-slate-50" />
                 </label>
                 <label className="space-y-1">
                   <span className="text-slate-500">首跟限时(天)</span>
-                  <input disabled={!isAdmin} type="number" min={0} value={p.first_follow_days} onChange={(e) => updatePoolField(p.id, 'first_follow_days', Number(e.target.value))} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 disabled:bg-slate-50" />
+                  <input disabled={!canManageThisPool} type="number" min={0} value={p.first_follow_days} onChange={(e) => updatePoolField(p.id, 'first_follow_days', Number(e.target.value))} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 disabled:bg-slate-50" />
                 </label>
                 <label className="space-y-1">
                   <span className="text-slate-500">无跟进回收(天)</span>
-                  <input disabled={!isAdmin} type="number" min={0} value={p.inactive_reclaim_days} onChange={(e) => updatePoolField(p.id, 'inactive_reclaim_days', Number(e.target.value))} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 disabled:bg-slate-50" />
+                  <input disabled={!canManageThisPool} type="number" min={0} value={p.inactive_reclaim_days} onChange={(e) => updatePoolField(p.id, 'inactive_reclaim_days', Number(e.target.value))} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 disabled:bg-slate-50" />
                 </label>
                 <label className="space-y-1">
                   <span className="text-slate-500">提前预警(天)</span>
-                  <input disabled={!isAdmin} type="number" min={0} value={p.warn_before_days} onChange={(e) => updatePoolField(p.id, 'warn_before_days', Number(e.target.value))} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 disabled:bg-slate-50" />
+                  <input disabled={!canManageThisPool} type="number" min={0} value={p.warn_before_days} onChange={(e) => updatePoolField(p.id, 'warn_before_days', Number(e.target.value))} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 disabled:bg-slate-50" />
                 </label>
                 <label className="space-y-1">
                   <span className="text-slate-500">退回冷却(天)</span>
-                  <input disabled={!isAdmin} type="number" min={0} value={p.cooldown_days} onChange={(e) => updatePoolField(p.id, 'cooldown_days', Number(e.target.value))} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 disabled:bg-slate-50" />
+                  <input disabled={!canManageThisPool} type="number" min={0} value={p.cooldown_days} onChange={(e) => updatePoolField(p.id, 'cooldown_days', Number(e.target.value))} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 disabled:bg-slate-50" />
                 </label>
                 <label className="flex items-end pb-1.5 gap-2 cursor-pointer">
-                  <input disabled={!isAdmin} type="checkbox" checked={p.mask_phone_in_pool} onChange={(e) => updatePoolField(p.id, 'mask_phone_in_pool', e.target.checked)} className="rounded border-slate-300 text-indigo-600" />
+                  <input disabled={!canManageThisPool} type="checkbox" checked={p.mask_phone_in_pool} onChange={(e) => updatePoolField(p.id, 'mask_phone_in_pool', e.target.checked)} className="rounded border-slate-300 text-indigo-600" />
                   <span className="text-slate-700">公海脱敏手机</span>
                 </label>
               </div>
             </div>
-          ))}
+            );
+          })}
+
+          {deletingPool && (
+            <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+              <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-md shadow-xl overflow-hidden text-xs">
+                <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                  <div className="flex items-center gap-2 font-semibold text-sm text-rose-700">
+                    <Trash2 className="w-4 h-4" /> 删除客户分池
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDeletingPool(null)}
+                    className="text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="p-5 space-y-3.5">
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                    <div className="font-semibold text-slate-900">
+                      {deletingPool.name}
+                      <span className="ml-2 font-mono text-[13px] font-normal text-slate-500">
+                        {deletingPool.code}
+                      </span>
+                    </div>
+                    <div className="text-slate-600">
+                      公海客户：<strong>{deletingPool.in_pool_count ?? 0}</strong> 家 · 私海/重点保护客户：
+                      <strong>{deletingPool.claimed_count ?? 0}</strong> 家
+                    </div>
+                  </div>
+
+                  {(deletingPool.customer_count ?? 0) > 0 ? (
+                    <div className="space-y-2">
+                      <div className="font-medium text-slate-700">池内客户处理方式</div>
+                      <label
+                        className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer ${
+                          deletePoolMode === 'migrate'
+                            ? 'border-indigo-500 bg-indigo-50/70'
+                            : 'border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="delete_pool_mode"
+                          checked={deletePoolMode === 'migrate'}
+                          onChange={() => setDeletePoolMode('migrate')}
+                          className="mt-0.5"
+                        />
+                        <div className="flex-1 space-y-2">
+                          <div className="font-medium text-slate-900">迁移客户至其他分池（推荐）</div>
+                          <div className="text-slate-500">保留全部公海与私海客户及审计日志，仅移除当前分池。</div>
+                          {deletePoolMode === 'migrate' && (
+                            <select
+                              value={deleteTargetPoolId}
+                              onChange={(e) => setDeleteTargetPoolId(e.target.value)}
+                              className="w-full px-2.5 py-1.5 rounded-md border border-slate-200 bg-white text-slate-800"
+                            >
+                              {pools
+                                .filter((item) => item.id !== deletingPool.id)
+                                .map((item) => (
+                                  <option key={item.id} value={item.id}>
+                                    {item.name}（{item.code}）
+                                  </option>
+                                ))}
+                            </select>
+                          )}
+                        </div>
+                      </label>
+
+                      <label
+                        className={`flex items-start gap-2.5 p-3 rounded-lg border ${
+                          (deletingPool.claimed_count ?? 0) > 0
+                            ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
+                            : deletePoolMode === 'delete_in_pool'
+                              ? 'border-rose-400 bg-rose-50/70 cursor-pointer'
+                              : 'border-slate-200 hover:bg-slate-50 cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="delete_pool_mode"
+                          disabled={(deletingPool.claimed_count ?? 0) > 0}
+                          checked={deletePoolMode === 'delete_in_pool'}
+                          onChange={() => setDeletePoolMode('delete_in_pool')}
+                          className="mt-0.5"
+                        />
+                        <div className="flex-1 space-y-1">
+                          <div className="font-medium text-rose-700">一并删除池内公海客户（软删除）</div>
+                          <div className="text-slate-500">
+                            {(deletingPool.claimed_count ?? 0) > 0
+                              ? `池内仍有 ${deletingPool.claimed_count} 家跟进中/重点保护客户，暂不可一并删除`
+                              : `将 ${deletingPool.in_pool_count ?? 0} 家公海客户标记删除并留痕，历史记录归档至兜底分池`}
+                          </div>
+                        </div>
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="text-slate-500">
+                      当前分池内无活跃客户，删除后历史审计与导表批次引用将自动归档至默认总池。
+                    </div>
+                  )}
+
+                  <label className="block space-y-1">
+                    <span className="text-slate-600">删除备注（可选）</span>
+                    <input
+                      value={deletePoolReason}
+                      onChange={(e) => setDeletePoolReason(e.target.value)}
+                      placeholder="例如：合并业务分池 / 清理临时测试池"
+                      maxLength={200}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200"
+                    />
+                  </label>
+                </div>
+                <div className="px-5 py-3 border-t border-slate-100 bg-slate-50 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDeletingPool(null)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingPoolBusy || (deletePoolMode === 'migrate' && !deleteTargetPoolId)}
+                    onClick={handleConfirmDeletePool}
+                    className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-medium disabled:opacity-45"
+                  >
+                    {deletingPoolBusy ? '删除中...' : '确认删除分池'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -574,7 +824,7 @@ function AdminPoolPageInner() {
                     <td className="px-3 py-2.5 text-slate-600">{c.pool_name}</td>
                     <td className="px-3 py-2.5">
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] ${
+                        className={`px-2 py-0.5 rounded-full text-[13px] ${
                           c.pool_status === 'protected'
                             ? 'bg-emerald-50 text-emerald-700'
                             : c.pool_status === 'claimed'
@@ -721,10 +971,15 @@ function AdminPoolPageInner() {
                     showToast(json.message || '保存团队失败');
                     return;
                   }
-                  showToast(editingTeamId ? `已更新团队「${teamForm.name}」` : `已新建团队「${teamForm.name}」`);
+                  showToast(
+                    editingTeamId
+                      ? `已更新团队「${teamForm.name}」`
+                      : `已新建团队「${teamForm.name}」并自动创建「${teamForm.name}专属客户池」`,
+                  );
                   setTeamFormOpen(false);
                   setEditingTeamId(null);
                   fetchTeam();
+                  fetchDispatchData();
                 }}
                 className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3 text-xs"
               >
@@ -785,7 +1040,7 @@ function AdminPoolPageInner() {
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <div className="font-semibold text-sm text-slate-900">{t.name}</div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
+                      <div className="text-[13px] text-slate-500 mt-0.5">
                         主管：{t.manager_name || '暂未指定'} · 共 {t.member_count} 人
                       </div>
                     </div>
@@ -813,7 +1068,10 @@ function AdminPoolPageInner() {
                             const res = await fetch(`/api/admin/teams/${t.id}`, { method: 'DELETE' });
                             const json = (await res.json()) as { message?: string };
                             showToast(res.ok ? `已删除团队「${t.name}」` : json.message || '删除失败');
-                            if (res.ok) fetchTeam();
+                            if (res.ok) {
+                              fetchTeam();
+                              fetchDispatchData();
+                            }
                           }}
                           className="px-2 py-1 rounded border border-rose-200 bg-white text-rose-600 hover:bg-rose-50"
                         >
@@ -824,25 +1082,25 @@ function AdminPoolPageInner() {
                   </div>
                   <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100">
                     <div>
-                      <div className="text-[11px] text-slate-400">团队客户库容量</div>
+                      <div className="text-[13px] text-slate-400">团队客户库容量</div>
                       <div className="font-mono font-semibold text-indigo-700">{t.team_total_hold_count} / {t.team_total_max_hold}</div>
-                      <div className="text-[10px] text-slate-400">主管{t.manager_max_hold}+成员{t.members_max_hold}</div>
+                      <div className="text-[12px] text-slate-400">主管{t.manager_max_hold}+成员{t.members_max_hold}</div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-slate-400">签约 / 月目标</div>
+                      <div className="text-[13px] text-slate-400">签约 / 月目标</div>
                       <div className="font-semibold text-slate-900">¥{t.contract_amount.toLocaleString()}</div>
-                      <div className="text-[10px] text-emerald-700">目标 ¥{t.monthly_target.toLocaleString()} ({t.completion_rate}%)</div>
+                      <div className="text-[12px] text-emerald-700">目标 ¥{t.monthly_target.toLocaleString()} ({t.completion_rate}%)</div>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
-                    <div className="text-[11px] text-slate-600 truncate">
+                    <div className="text-[13px] text-slate-600 truncate">
                       专属池：<strong className="text-violet-700">{t.pool_name || '待初始化'}</strong>
                       <span className="text-slate-400 ml-1">（待领 {t.pool_available_count ?? 0} 家）</span>
                     </div>
                     {t.pool_id && (
                       <Link
                         href={`/pool?pool_id=${t.pool_id}`}
-                        className="text-[11px] font-medium text-indigo-600 hover:underline shrink-0"
+                        className="text-[13px] font-medium text-indigo-600 hover:underline shrink-0"
                       >
                         进入团队池 →
                       </Link>
@@ -850,10 +1108,10 @@ function AdminPoolPageInner() {
                   </div>
                   <div className="flex flex-wrap gap-1 pt-1">
                     {t.members.length === 0 ? (
-                      <span className="text-[11px] text-slate-400">暂无成员</span>
+                      <span className="text-[13px] text-slate-400">暂无成员</span>
                     ) : (
                       t.members.map((m) => (
-                        <span key={m.user_id} className={`px-2 py-0.5 rounded-full text-[10px] ${m.user_id === t.manager_id ? 'bg-indigo-100 text-indigo-800 font-medium' : 'bg-white border border-slate-200 text-slate-600'}`}>
+                        <span key={m.user_id} className={`px-2 py-0.5 rounded-full text-[12px] ${m.user_id === t.manager_id ? 'bg-indigo-100 text-indigo-800 font-medium' : 'bg-white border border-slate-200 text-slate-600'}`}>
                           {m.full_name} {m.hold_count}/{m.max_hold_count}
                         </span>
                       ))
@@ -896,9 +1154,10 @@ function AdminPoolPageInner() {
                   return;
                 }
                 showToast(`已创建员工账号「${newUserForm.full_name}」`);
-                setNewUserForm({ full_name: '', phone: '', department: '销售一部', team_id: '', role: 'sales', password: '' });
+                setNewUserForm({ full_name: '', phone: '', department: '', team_id: '', role: 'sales', password: '' });
                 setCreatingUser(false);
                 fetchTeam();
+                fetchDispatchData();
               }}
               className="bg-white rounded-xl border border-indigo-200 p-4 grid grid-cols-1 sm:grid-cols-6 gap-2.5 text-xs"
             >
@@ -988,11 +1247,18 @@ function AdminPoolPageInner() {
                             if (res.ok) {
                               showToast(`已调整「${u.full_name}」所属团队`);
                               fetchTeam();
+                              fetchDispatchData();
                             }
                           }}
-                          className="px-2 py-1 border border-slate-200 rounded bg-white text-xs"
+                          className={`px-2 py-1 border rounded bg-white text-xs ${
+                            u.role === 'sales_manager' && !u.team_id
+                              ? 'border-amber-400 bg-amber-50 text-amber-800'
+                              : 'border-slate-200'
+                          }`}
                         >
-                          <option value="">{u.department || '未分配团队'}</option>
+                          <option value="">
+                            未分配团队{u.department ? `（原部门：${u.department}）` : ''}
+                          </option>
                           {salesTeams.map((t) => (
                             <option key={t.id} value={t.id}>{t.name}</option>
                           ))}
@@ -1014,6 +1280,7 @@ function AdminPoolPageInner() {
                           if (res.ok) {
                             showToast(`已更新「${u.full_name}」角色`);
                             fetchTeam();
+                            fetchDispatchData();
                           }
                         }}
                         className="px-2 py-1 border border-slate-200 rounded bg-white disabled:bg-slate-50"
@@ -1034,7 +1301,7 @@ function AdminPoolPageInner() {
                             setResetTarget({ id: u.id, full_name: u.full_name });
                             setResetPwd('');
                           }}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white text-[11px] text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white text-[13px] text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200"
                         >
                           <KeyRound className="w-3 h-3" /> 重置密码
                         </button>
@@ -1052,7 +1319,7 @@ function AdminPoolPageInner() {
                             fetchTeam();
                           }
                         }}
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-medium disabled:opacity-50 ${
+                        className={`px-2.5 py-1 rounded-full text-[13px] font-medium disabled:opacity-50 ${
                           u.is_active
                             ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                             : 'bg-rose-50 text-rose-700 border border-rose-200'
@@ -1074,7 +1341,7 @@ function AdminPoolPageInner() {
                 <div className="flex items-center gap-2 font-semibold text-indigo-900">
                   <KeyRound className="w-4 h-4 text-indigo-600" />
                   登录验证码发放台
-                  <span className="px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-[10px] font-normal text-indigo-700">
+                  <span className="px-2 py-0.5 rounded-full bg-white border border-indigo-200 text-[12px] font-normal text-indigo-700">
                     通道：{verifyChannel === 'admin_panel' ? '管理员后台取码（无短信）' : verifyChannel}
                   </span>
                 </div>
@@ -1112,7 +1379,7 @@ function AdminPoolPageInner() {
                           <td className="px-3 py-2.5 font-mono font-bold text-sm tracking-widest text-indigo-700">{c.code}</td>
                           <td className="px-3 py-2.5">
                             <span
-                              className={`px-2 py-0.5 rounded-full text-[11px] ${
+                              className={`px-2 py-0.5 rounded-full text-[13px] ${
                                 c.status === 'pending'
                                   ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                   : c.status === 'used'
@@ -1133,7 +1400,7 @@ function AdminPoolPageInner() {
                                   await navigator.clipboard?.writeText(c.code);
                                   showToast(`已复制 ${c.user_name || c.phone} 的验证码：${c.code}`);
                                 }}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-indigo-200 bg-indigo-50 text-indigo-700 text-[11px] hover:bg-indigo-100"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-indigo-200 bg-indigo-50 text-indigo-700 text-[13px] hover:bg-indigo-100"
                               >
                                 <Copy className="w-3 h-3" /> 复制
                               </button>

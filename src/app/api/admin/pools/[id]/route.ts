@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireUser } from '@/lib/auth';
-import { updatePool } from '@/lib/crm-service';
+import { deletePool, updatePool } from '@/lib/crm-service';
 import { handleApiError } from '@/lib/http';
 
 const Schema = z.object({
@@ -20,6 +20,12 @@ const Schema = z.object({
   allowed_roles: z.array(z.enum(['boss', 'admin', 'sales_manager', 'sales', 'cs', 'finance'])).min(1).optional(),
 });
 
+const DeleteSchema = z.object({
+  mode: z.enum(['migrate', 'delete_in_pool']).optional(),
+  target_pool_id: z.string().uuid().nullable().optional(),
+  reason: z.string().trim().max(200).optional(),
+});
+
 export async function PUT(
   req: Request,
   context: { params: Promise<{ id: string }> },
@@ -30,6 +36,25 @@ export async function PUT(
     const body = Schema.parse(await req.json());
     const pool = await updatePool(user, id, body);
     return NextResponse.json({ pool });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
+
+export async function DELETE(
+  req: Request,
+  context: { params: Promise<{ id: string }> },
+) {
+  try {
+    const user = await requireUser();
+    const { id } = await context.params;
+    let body: z.infer<typeof DeleteSchema> = {};
+    const text = await req.text();
+    if (text.trim()) {
+      body = DeleteSchema.parse(JSON.parse(text));
+    }
+    const result = await deletePool(user, id, body);
+    return NextResponse.json(result);
   } catch (err) {
     return handleApiError(err);
   }

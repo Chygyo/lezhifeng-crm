@@ -16,6 +16,7 @@ const JSONB_COLUMNS = new Set<string>([
   'saved_filter_views.filter_json',
   'products.menu_template',
   'contracts.items',
+  'crm_tasks.payload',
   'webhook_idempotency_keys.response_json',
   'import_mapping_templates.headers',
   'import_mapping_templates.mappings',

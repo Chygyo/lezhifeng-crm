@@ -1,12 +1,68 @@
 @import "tailwindcss";
 
+@theme {
+  --color-shell-navy: #122a4d;
+  --color-shell-navy-hover: #1b3966;
+  --color-shell-child-active: #285ba6;
+  --color-brand-blue: #3f8cff;
+  --color-brand-blue-hover: #2573e8;
+  --color-canvas: #f0f5f9;
+
+  --color-indigo-50: #eef5ff;
+  --color-indigo-100: #dbe9ff;
+  --color-indigo-200: #bdd8ff;
+  --color-indigo-300: #90beff;
+  --color-indigo-400: #5fa1ff;
+  --color-indigo-500: #3f8cff;
+  --color-indigo-600: #3f8cff;
+  --color-indigo-700: #2573e8;
+  --color-indigo-800: #1c5ac0;
+  --color-indigo-900: #122a4d;
+  --color-indigo-950: #0c1d36;
+
+  /* 中文 B2B 舒适可读字体阶梯（消除 12px 以下密集排版疲劳） */
+  --text-xs: 0.875rem;
+  --text-xs--line-height: 1.5;
+  --text-sm: 0.9375rem;
+  --text-sm--line-height: 1.5;
+  --text-base: 1.0625rem;
+  --text-base--line-height: 1.5;
+  --text-lg: 1.25rem;
+  --text-lg--line-height: 1.4;
+  --text-xl: 1.5rem;
+  --text-xl--line-height: 1.35;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 1.25;
+  --text-3xl: 2rem;
+  --text-3xl--line-height: 1.2;
+}
+
 :root {
   color-scheme: light;
 }
 
 body {
-  background-color: #f8fafc;
-  color: #0f172a;
+  background-color: #f0f5f9;
+  color: #1e293b;
+  font-size: 14px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.625rem center;
+  background-size: 0.95rem 0.95rem;
+  padding-right: 2.125rem;
+}
+
+select.select-pill {
+  background-position: right 0.45rem center;
+  background-size: 0.85rem 0.85rem;
+  padding-right: 1.75rem;
 }

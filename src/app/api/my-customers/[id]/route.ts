@@ -5,8 +5,9 @@ import { updateMyCustomer } from '@/lib/crm-service';
 import { handleApiError } from '@/lib/http';
 
 const Schema = z.object({
-  stage: z.enum(['lead', 'demo', 'trial', 'won', 'lost']).optional(),
-  tier: z.enum(['A', 'B', 'C']).optional(),
+  stage: z.enum(['lead', 'demo', 'trial', 'negotiation', 'won', 'lost']).optional(),
+  tier: z.enum(['A', 'B', 'C', 'D']).nullable().optional(),
+  intended_products: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
   custom_tags: z.array(z.string()).max(20).optional(),
 });
 

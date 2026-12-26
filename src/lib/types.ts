@@ -2,9 +2,30 @@ export type AppRole = 'boss' | 'admin' | 'sales_manager' | 'sales' | 'cs' | 'fin
 
 export type PoolStatus = 'in_pool' | 'claimed' | 'protected' | 'invalid';
 
-export type CustomerTier = 'A' | 'B' | 'C';
+export type CustomerTier = 'A' | 'B' | 'C' | 'D';
 
-export type CustomerStage = 'lead' | 'demo' | 'trial' | 'won' | 'lost';
+export const TIER_ORDER: readonly CustomerTier[] = ['A', 'B', 'C', 'D'] as const;
+
+export const TIER_LABELS: Record<CustomerTier, string> = {
+  A: '高意向',
+  B: '中意向',
+  C: '低意向',
+  D: '无意向',
+};
+
+export const TIER_OPTION_LABELS: Record<CustomerTier, string> = {
+  A: '高意向（A）',
+  B: '中意向（B）',
+  C: '低意向（C）',
+  D: '无意向（D）',
+};
+
+export function formatTierLabel(tier: CustomerTier | string | null | undefined): string {
+  if (!tier) return '未评估';
+  return TIER_LABELS[tier as CustomerTier] ?? '未评估';
+}
+
+export type CustomerStage = 'lead' | 'demo' | 'trial' | 'negotiation' | 'won' | 'lost';
 
 export type FollowType = 'phone' | 'wechat' | 'visit' | 'demo' | 'email' | 'note';
 
@@ -145,6 +166,10 @@ export interface CustomerPool {
   cooldown_days: number;
   mask_phone_in_pool: boolean;
   allowed_roles: AppRole[];
+  customer_count?: number;
+  in_pool_count?: number;
+  claimed_count?: number;
+  can_manage?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -325,6 +350,15 @@ export interface MyCustomerItem extends Customer {
   primary_contact: CustomerContact | null;
   latest_followup: CustomerFollowup | null;
   reclaim_info: ReclaimInfo;
+  active_opportunity?: {
+    id: string;
+    title: string;
+    stage: OpportunityStage;
+    probability: number;
+    amount: number;
+  } | null;
+  opportunity_count?: number;
+  open_opportunity_count?: number;
 }
 
 export interface ClaimFailure {
@@ -487,7 +521,7 @@ export const IMPORT_TARGET_FIELD_LABELS: Record<ImportTargetField, string> = {
   entity_type: '主体类型',
   taxpayer_type: '纳税人类型',
   intended_products: '意向产品',
-  tier: '客户分级 (A/B/C)',
+  tier: '意向度等级 (高/中/低/无意向)',
   province: '省份',
   city: '城市',
   district: '区县',
@@ -570,9 +604,25 @@ export interface ImportFieldDiff {
 
 export type SmartRowDecision = 'create' | 'fill_empty' | 'overwrite_pool' | 'skip' | 'force_create';
 
+export type ContactMatchSource =
+  | 'phone_paired'
+  | 'related_contact'
+  | 'legal_rep'
+  | 'inferred_name'
+  | 'fallback_unnamed';
+
+export const CONTACT_MATCH_SOURCE_LABELS: Record<ContactMatchSource, string> = {
+  phone_paired: '① 手机对应',
+  related_contact: '② 相关联系人',
+  legal_rep: '③ 法人/负责人',
+  inferred_name: '④ 人名推断',
+  fallback_unnamed: '⑤ 未命名兜底',
+};
+
 export interface SmartImportRow extends ImportPreviewRow {
   match_type: 'none' | 'exact_credit_code' | 'exact_name' | 'similar_name' | 'same_phone';
   existing_pool_status?: PoolStatus | null;
+  contact_match_source?: ContactMatchSource | null;
   diff_fields: ImportFieldDiff[];
   warnings: string[];
   confidence_score: number;
@@ -737,12 +787,21 @@ export const POOL_STATUS_LABELS: Record<PoolStatus, string> = {
 };
 
 export const STAGE_LABELS: Record<CustomerStage, string> = {
-  lead: '线索',
-  demo: '演示',
-  trial: '试用',
-  won: '已成交',
+  lead: '初步接洽',
+  demo: '需求演示',
+  trial: '产品试用',
+  negotiation: '报价谈判',
+  won: '赢单成交',
   lost: '流失',
 };
+
+export const MANUAL_CUSTOMER_STAGES: readonly CustomerStage[] = [
+  'lead',
+  'demo',
+  'trial',
+  'negotiation',
+  'lost',
+] as const;
 
 export const FOLLOW_TYPE_LABELS: Record<FollowType, string> = {
   phone: '电话沟通',
@@ -764,24 +823,19 @@ export const ACTION_LABELS: Record<PoolAction, string> = {
   admin_reclaim: '主管强制回收',
   protect: '重点保护加锁',
   unprotect: '解除保护',
-  mark_invalid: '标记无效',
+  mark_invalid: '标记无效 / 删除',
 };
 
 export const ENTITY_TYPES = ['持证代账机构', '无证财税代理', '自用企业', '渠道合作', '无效主体'] as const;
-export const INTENDED_PRODUCTS = ['乐智蜂代账版', 'AI开票独立版', '代账+AI开票双品', '待挖掘'] as const;
+export const INTENDED_PRODUCTS = [
+  '乐智蜂基础版',
+  '乐智蜂AI版',
+  '智蜂小程序',
+  '账查查',
+  'AI开票',
+  '代账机构管理系统',
+] as const;
 export const LEAD_SOURCES = ['泉州摸底名单', '企查查筛选', '渠道推荐', '官网试用', '历史老表格', '手工录入'] as const;
-export const REGION_OPTIONS: Record<string, Record<string, string[]>> = {
-  福建省: {
-    泉州市: ['丰泽区', '鲤城区', '洛江区', '晋江市', '石狮市', '南安市', '惠安县', '安溪县', '永春县', '德化县'],
-    厦门市: ['思明区', '湖里区', '集美区', '海沧区', '同安区', '翔安区'],
-    福州市: ['鼓楼区', '台江区', '仓山区', '晋安区', '闽侯县'],
-    漳州市: ['芗城区', '龙文区', '龙海区'],
-  },
-  广东省: {
-    深圳市: ['南山区', '福田区', '宝安区', '龙岗区'],
-    广州市: ['天河区', '海珠区', '白云区', '越秀区'],
-  },
-};
 
 // =============================================================================
 // 商用全链路扩展类型（002）
@@ -795,6 +849,39 @@ export type WechatGroupStatus = 'unclaimed' | 'bound' | 'unbound';
 export type TaxBureauStatus = 'pending' | 'bound' | 'error';
 export type TaskPriority = 'high' | 'medium' | 'low';
 export type TaskStatus = 'todo' | 'done';
+export type TaskType = 'general' | 'payment_confirm';
+
+export interface PaymentConfirmPayload {
+  contract_id: string;
+  contract_no: string;
+  contract_title: string;
+  amount: number;
+  payment_method: PaymentMethod;
+  paid_at: string;
+  remark?: string | null;
+  payment_record_id?: string | null;
+  confirmed_by_name?: string | null;
+}
+
+export interface PendingPaymentRequestSummary {
+  task_id: string;
+  amount: number;
+  payment_method: PaymentMethod;
+  paid_at: string;
+  remark: string | null;
+  requester_id: string | null;
+  requester_name: string | null;
+  assignee_id: string;
+  assignee_name: string | null;
+  created_at: string;
+}
+
+export interface PaymentApproverOption {
+  id: string;
+  full_name: string;
+  role: AppRole;
+  is_default?: boolean;
+}
 
 export interface ProductSku {
   id: string;
@@ -831,6 +918,15 @@ export interface Opportunity {
 export interface ContractItem {
   sku_code: string;
   name: string;
+  category?: string;
+  config_label?: string;
+  unit?: string;
+  billing_mode?: 'yearly' | 'one_time';
+  years?: number | null;
+  billing_months?: number | null;
+  is_addon?: boolean;
+  addon_target_subscription_id?: string | null;
+  addon_provisioned?: boolean;
   qty: number;
   unit_price: number;
   amount: number;
@@ -854,9 +950,11 @@ export interface Contract {
   signed_date: string | null;
   start_date: string | null;
   end_date: string | null;
+  special_terms?: string | null;
   created_at: string;
   updated_at: string;
   payments?: PaymentRecord[];
+  pending_payment_requests?: PendingPaymentRequestSummary[];
 }
 
 export interface PaymentRecord {
@@ -875,6 +973,7 @@ export interface PaymentRecord {
 export interface Subscription {
   id: string;
   customer_id: string;
+  contract_id?: string | null;
   company_name?: string;
   tenant_id: string;
   product_code: string;
@@ -937,6 +1036,11 @@ export interface CrmTask {
   customer_id: string | null;
   company_name?: string | null;
   opportunity_id: string | null;
+  contract_id?: string | null;
+  task_type?: TaskType;
+  requester_id?: string | null;
+  requester_name?: string | null;
+  payload?: PaymentConfirmPayload | Record<string, unknown> | null;
   assignee_id: string;
   assignee_name?: string;
   title: string;
@@ -972,6 +1076,7 @@ export interface Customer360Data {
     owner_name: string | null;
     is_phone_masked: boolean;
     can_edit: boolean;
+    can_delete?: boolean;
   };
   contacts: Array<CustomerContact & { is_phone_masked: boolean }>;
   followups: CustomerFollowup[];
@@ -982,6 +1087,8 @@ export interface Customer360Data {
   wechat_groups: BoundWechatGroup[];
   tasks: CrmTask[];
   entitlement_snapshot: EntitlementSnapshot | null;
+  available_products?: ProductSku[];
+  unclaimed_wechat_groups?: BoundWechatGroup[];
 }
 
 export interface GlobalSearchHit {
@@ -1060,6 +1167,61 @@ export const OPP_STAGE_PROBABILITY: Record<OpportunityStage, number> = {
   lost: 0,
 };
 
+export const MANUAL_OPP_STAGES: readonly OpportunityStage[] = [
+  'qualification',
+  'demo',
+  'trial',
+  'negotiation',
+] as const;
+
+export const CUSTOMER_TO_OPP_STAGE: Partial<Record<CustomerStage, OpportunityStage>> = {
+  lead: 'qualification',
+  demo: 'demo',
+  trial: 'trial',
+  negotiation: 'negotiation',
+  won: 'won',
+};
+
+export const OPP_TO_CUSTOMER_STAGE: Partial<Record<OpportunityStage, CustomerStage>> = {
+  qualification: 'lead',
+  demo: 'demo',
+  trial: 'trial',
+  negotiation: 'negotiation',
+  won: 'won',
+};
+
+const CUSTOMER_STAGE_PRIORITY: Record<CustomerStage, number> = {
+  won: 5,
+  negotiation: 4,
+  trial: 3,
+  demo: 2,
+  lead: 1,
+  lost: 0,
+};
+
+/**
+ * 根据企业名下全部商机汇总客户「最高进度阶段」：
+ * 赢单成交 > 报价谈判 > 产品试用 > 需求演示 > 初步接洽 > 流失
+ */
+export function resolveHighestCustomerStage(
+  opps: Array<{ stage: OpportunityStage }>,
+  fallbackStage: CustomerStage = 'lead',
+): CustomerStage {
+  if (opps.length === 0) return fallbackStage;
+  let best: CustomerStage | null = null;
+  let bestRank = -1;
+  for (const opp of opps) {
+    const mapped: CustomerStage =
+      opp.stage === 'lost' ? 'lost' : (OPP_TO_CUSTOMER_STAGE[opp.stage] ?? 'lead');
+    const rank = CUSTOMER_STAGE_PRIORITY[mapped];
+    if (rank > bestRank) {
+      bestRank = rank;
+      best = mapped;
+    }
+  }
+  return best ?? fallbackStage;
+}
+
 export const CONTRACT_STATUS_LABELS: Record<ContractStatus, string> = {
   draft: '草稿待签',
   active: '履行中',
@@ -1090,8 +1252,13 @@ export const MENU_CODE_LABELS: Record<string, string> = {
   billing_basic: '代账收费提醒',
   multi_branch: '多门店管理',
   analytics: '经营报表',
+  tax_filing: '一键批量报税',
+  ai_addon_copilot: 'AI 增值助手',
+  zhifeng_miniapp: '智蜂小程序',
+  zcc_risk_scan: '账税合规风险检测',
   invoice_dashboard: 'AI开票工作台',
   ai_invoice_issue: 'AI识别开票',
+  ai_batch_invoice: '智能批量开票',
   ai_invoice_audit: '发票智能审核',
   wechat_bot_group: '微信群机器人',
   invoice_quota: '开票额度管理',

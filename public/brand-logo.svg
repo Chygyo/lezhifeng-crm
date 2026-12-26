@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 63" fill="none" role="img" aria-label="智算盈 Zhisuanying">
+  <defs>
+    <linearGradient id="zsy-outer" x1="92" y1="10" x2="112" y2="61" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3478e5" />
+      <stop offset="52%" stop-color="#4ca3ff" />
+      <stop offset="100%" stop-color="#62c5ff" />
+    </linearGradient>
+    <linearGradient id="zsy-inner" x1="69" y1="24" x2="104" y2="21" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2864c9" />
+      <stop offset="55%" stop-color="#4295ff" />
+      <stop offset="100%" stop-color="#62c5ff" />
+    </linearGradient>
+  </defs>
+
+  <path
+    d="M 89.5 16.5 L 102.5 9.5 C 122 12 135 23.5 134 37.5 C 133 51.5 117.5 62 96 61.5 C 86 61.2 78.5 57.5 73 51.5 C 81.5 56.5 91.5 58.5 101.5 57 C 117.5 54.8 127 44.5 126.5 33.5 C 126 23.5 114 17 98 16.5 Z"
+    fill="url(#zsy-outer)"
+  />
+
+  <path
+    d="M 74 29 C 80.5 22.5 91.5 20.2 104.5 22.5 L 101.5 25.2 C 91.2 23.2 82 25.1 74 29 Z"
+    fill="url(#zsy-inner)"
+  />
+
+  <text
+    x="18.5"
+    y="27"
+    transform="skewX(-9)"
+    fill="#ffffff"
+    stroke="#122a4d"
+    stroke-width="1.2"
+    stroke-linejoin="round"
+    paint-order="stroke"
+    font-size="23"
+    font-weight="700"
+    letter-spacing="2.2"
+    font-family='"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif'
+  >智算盈</text>
+
+  <text
+    x="18.5"
+    y="47.5"
+    transform="skewX(-9)"
+    fill="#ffffff"
+    stroke="#122a4d"
+    stroke-width="1.1"
+    stroke-linejoin="round"
+    paint-order="stroke"
+    font-size="17.5"
+    font-weight="700"
+    letter-spacing="-0.2"
+    font-family='"Inter", "SF Pro Display", "Segoe UI", "Helvetica Neue", Arial, sans-serif'
+  >Zhisuanying</text>
+</svg>

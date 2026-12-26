@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Search,
   UserPlus,
@@ -13,19 +13,29 @@ import {
   Eye,
   Lock,
   Clock,
-  CheckSquare,
   ArrowLeftRight,
+  Copy,
+  Download,
+  SlidersHorizontal,
+  ChevronDown,
+  ChevronUp,
+  FileText,
 } from 'lucide-react';
 import { useAuth } from '@/components/AppShell';
+import { ProductTagBadges } from '@/components/IntendedProductTags';
+import { PaginationBar } from '@/components/PaginationBar';
 import { PoolPreviewDrawer } from '@/components/pool/PoolPreviewDrawer';
 import { ManualAddDrawer } from '@/components/pool/ManualAddDrawer';
 import { ClaimResultModal } from '@/components/pool/ClaimResultModal';
-import { formatDate } from '@/lib/mask';
+import { REGION_OPTIONS } from '@/lib/china-regions';
+import { cn, formatDate } from '@/lib/mask';
 import {
   ENTITY_TYPES,
+  formatTierLabel,
   INTENDED_PRODUCTS,
+  TIER_LABELS,
+  TIER_ORDER,
   POOL_STATUS_LABELS,
-  REGION_OPTIONS,
   ROLE_LABELS,
   type BatchActionResult,
   type CustomerPool,
@@ -33,6 +43,8 @@ import {
   type PoolQuota,
   type SavedFilterView,
 } from '@/lib/types';
+
+const PAGE_SIZE = 20;
 
 export default function PoolPage() {
   const { user, refreshKey } = useAuth();
@@ -59,6 +71,7 @@ export default function PoolPage() {
   const [leadSource, setLeadSource] = useState('');
   const [hasPhone, setHasPhone] = useState('');
   const [includeClaimed, setIncludeClaimed] = useState(false);
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
 
   // 交互状态
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -71,11 +84,23 @@ export default function PoolPage() {
   const [assigning, setAssigning] = useState(false);
   const [savingView, setSavingView] = useState(false);
   const [viewName, setViewName] = useState('');
+  const [deleteTargets, setDeleteTargets] = useState<PoolCustomerItem[]>([]);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleting, setDeleting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 3200);
+    setTimeout(() => setToast(null), 2800);
+  }, []);
+
+  const copyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`已复制${label}：${text}`);
+    } catch {
+      showToast('复制失败，请手动选中');
+    }
   };
 
   const fetchSavedViews = useCallback(async () => {
@@ -103,7 +128,7 @@ export default function PoolPage() {
       if (hasPhone) sp.set('has_phone', hasPhone);
       if (includeClaimed) sp.set('include_claimed', 'true');
       sp.set('page', String(page));
-      sp.set('page_size', '20');
+      sp.set('page_size', String(PAGE_SIZE));
 
       const res = await fetch(`/api/pool/customers?${sp.toString()}`, { cache: 'no-store' });
       if (!res.ok) {
@@ -146,8 +171,30 @@ export default function PoolPage() {
     fetchSavedViews();
   }, [fetchSavedViews, refreshKey]);
 
-  const selectableItems = items.filter((i) => i.can_claim);
+  const isTopAdminRole = Boolean(user && ['boss', 'admin'].includes(user.role));
+  const manageablePoolIds = useMemo(
+    () => new Set(pools.filter((p) => p.can_manage).map((p) => p.id)),
+    [pools],
+  );
+  const canDeleteItem = useCallback(
+    (item: PoolCustomerItem) =>
+      item.pool_status === 'in_pool' && (isTopAdminRole || manageablePoolIds.has(item.pool_id)),
+    [isTopAdminRole, manageablePoolIds],
+  );
+  const hasAnyDeletablePool = isTopAdminRole || manageablePoolIds.size > 0;
+  const isRowSelectable = (item: PoolCustomerItem) => item.can_claim || canDeleteItem(item);
+  const selectableItems = items.filter(isRowSelectable);
   const allSelected = selectableItems.length > 0 && selectableItems.every((i) => selectedIds.includes(i.id));
+  const selectedClaimableIds = items
+    .filter((i) => selectedIds.includes(i.id) && i.can_claim)
+    .map((i) => i.id);
+  const selectedDeletableItems = items.filter(
+    (i) => selectedIds.includes(i.id) && canDeleteItem(i),
+  );
+  const previewItem = useMemo(
+    () => (previewId ? items.find((i) => i.id === previewId) ?? null : null),
+    [previewId, items],
+  );
 
   const toggleAll = () => {
     if (allSelected) {
@@ -220,6 +267,7 @@ export default function PoolPage() {
     setTag('');
     setLeadSource('');
     setHasPhone('');
+    setIncludeClaimed(false);
     setPage(1);
   };
 
@@ -276,458 +324,784 @@ export default function PoolPage() {
     }
   };
 
+  const handleConfirmDeleteCustomers = async () => {
+    if (deleteTargets.length === 0) return;
+    setDeleting(true);
+    try {
+      const res = await fetch('/api/pool/customers/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customer_ids: deleteTargets.map((item) => item.id),
+          reason: deleteReason.trim() || undefined,
+        }),
+      });
+      const json = (await res.json()) as {
+        message?: string;
+        summary?: { succeeded: number; failed: number };
+        failed?: Array<{ company_name?: string; message: string }>;
+      };
+      if (!res.ok) {
+        showToast(json.message || '删除客户失败');
+        return;
+      }
+      const okCnt = json.summary?.succeeded ?? 0;
+      const failCnt = json.summary?.failed ?? 0;
+      if (failCnt > 0) {
+        showToast(`已删除 ${okCnt} 家，跳过/失败 ${failCnt} 家：${json.failed?.[0]?.message || ''}`);
+      } else {
+        showToast(`已从客户池删除 ${okCnt} 家客户（审计已留痕）`);
+      }
+      setDeleteTargets([]);
+      setDeleteReason('');
+      await fetchPool();
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const cities = province ? Object.keys(REGION_OPTIONS[province] ?? {}) : [];
   const districts = province && city ? REGION_OPTIONS[province]?.[city] ?? [] : [];
   const canManageImport = Boolean(user && ['boss', 'admin', 'sales_manager'].includes(user.role));
   const canClaimRole = Boolean(user && ['boss', 'admin', 'sales_manager', 'sales'].includes(user.role));
 
+  const activeAdvancedCount = useMemo(() => {
+    return [province, city, district, tag, leadSource, hasPhone, includeClaimed ? '1' : ''].filter(Boolean).length;
+  }, [province, city, district, tag, leadSource, hasPhone, includeClaimed]);
+
+  const activePoolName = useMemo(() => {
+    if (!activePoolId) return '全部授权分池';
+    return pools.find((p) => p.id === activePoolId)?.name || '授权分池';
+  }, [activePoolId, pools]);
+
   return (
     <div className="space-y-4">
       {toast && (
-        <div className="fixed top-4 right-6 z-50 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-xs shadow-lg">
+        <div className="fixed top-20 right-6 z-50 px-4 py-2.5 rounded-lg bg-[#122a4d] text-white text-xs shadow-xl border border-white/10">
           {toast}
         </div>
       )}
 
-      {/* 页头 */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">公共客户池</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            全员可见可筛 · 公海手机号服务端脱敏 · 认领后独占归属至「我的客户库」
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <a
-            href="/api/customers/export?scope=pool"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50"
-          >
-            导出 CSV
-          </a>
-          {canManageImport && (
-            <Link
-              href="/import"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> 批量导表入池
-            </Link>
-          )}
-          <button
-            onClick={() => setManualAddOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 text-white text-sm font-medium hover:bg-indigo-700 shadow-sm"
-          >
-            <Plus className="w-4 h-4" /> 手工新增入池
-          </button>
-        </div>
-      </div>
-
-      {/* 分池 Tab + 实时配额栏 */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
+      {/* 主白卡容器（复刻第二套模板结构） */}
+      <div className="bg-white rounded-xl border border-[#e5ebf3] shadow-[0_1px_3px_rgba(18,42,77,0.04)] flex flex-col">
+        {/* 1. 顶部下划线 Tab 栏 + 右侧实时配额概览 */}
+        <div className="px-5 pt-3.5 border-b border-[#edf1f7] flex flex-wrap items-end justify-between gap-3">
+          <div className="flex items-center gap-6 overflow-x-auto">
             <button
-              onClick={() => { setActivePoolId(''); setPage(1); }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+              type="button"
+              onClick={() => {
+                setActivePoolId('');
+                setPage(1);
+              }}
+              className={cn(
+                'pb-3.5 text-[15px] whitespace-nowrap border-b-2 transition-colors',
                 activePoolId === ''
-                  ? 'bg-indigo-600 text-white border-indigo-600'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-              }`}
+                  ? 'border-[#3f8cff] text-[#3f8cff] font-semibold'
+                  : 'border-transparent text-slate-500 hover:text-slate-800',
+              )}
             >
               全部授权分池
             </button>
-            {pools.map((p) => (
-              <button
-                key={p.id}
-                onClick={() => { setActivePoolId(p.id); setPage(1); }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                  activePoolId === p.id
-                    ? 'bg-indigo-600 text-white border-indigo-600'
-                    : p.team_id
-                      ? 'bg-violet-50/70 text-violet-800 border-violet-200 hover:bg-violet-100'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                <span>{p.name}</span>
-                <span
-                  className={`px-1 py-0.2 rounded text-[10px] ${
-                    activePoolId === p.id
-                      ? 'bg-white/20 text-white'
-                      : p.team_id
-                        ? 'bg-violet-100 text-violet-700'
-                        : 'bg-slate-100 text-slate-500'
-                  }`}
+            {pools.map((p) => {
+              const active = activePoolId === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    setActivePoolId(p.id);
+                    setPage(1);
+                  }}
+                  className={cn(
+                    'pb-3.5 text-[15px] whitespace-nowrap border-b-2 inline-flex items-center gap-1.5 transition-colors',
+                    active
+                      ? 'border-[#3f8cff] text-[#3f8cff] font-semibold'
+                      : 'border-transparent text-slate-500 hover:text-slate-800',
+                  )}
                 >
-                  {p.team_id ? '团队池' : '公司池'}
-                </span>
-              </button>
-            ))}
+                  <span>{p.name}</span>
+                  <span
+                    className={cn(
+                      'px-2 py-0.5 rounded text-[12px] font-medium leading-none',
+                      active
+                        ? 'bg-[#eef5ff] text-[#2573e8]'
+                        : p.team_id
+                          ? 'bg-violet-50 text-violet-600'
+                          : 'bg-slate-100 text-slate-500',
+                    )}
+                  >
+                    {p.team_id ? '团队' : '公司'}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
           {quota && (
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
-              <span>可领总数：<strong className="text-slate-900">{quota.pool_available_count}</strong></span>
-              <span>今日新入池：<strong className="text-emerald-700">{quota.today_new_count}</strong></span>
+            <div className="pb-3 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[13px] text-slate-500">
               <span>
-                我的剩余持有：
-                <strong className="text-indigo-700">
-                  {quota.max_hold_count > 0 ? `${quota.remaining_hold} / ${quota.max_hold_count}` : '不限'}
+                可领：<strong className="text-slate-900 font-semibold">{quota.pool_available_count}</strong>
+              </span>
+              <span>
+                今日新增：<strong className="text-emerald-600 font-semibold">{quota.today_new_count}</strong>
+              </span>
+              <span>
+                我的剩余：
+                <strong className="text-[#2573e8] font-semibold">
+                  {quota.max_hold_count > 0 ? `${quota.remaining_hold}/${quota.max_hold_count}` : '不限'}
                 </strong>
               </span>
               {quota.team_quota && (
-                <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
-                  团队总容量：<strong>{quota.team_quota.team_total_hold_count} / {quota.team_quota.team_total_max_hold}</strong>
-                  <span className="text-indigo-500 ml-1">
-                    (主管{quota.team_quota.manager_max_hold}+成员{quota.team_quota.members_max_hold})
-                  </span>
+                <span className="px-2.5 py-0.5 rounded bg-[#eef5ff] text-[#2573e8] border border-[#dbe9ff]">
+                  团队容量：<strong>{quota.team_quota.team_total_hold_count}/{quota.team_quota.team_total_max_hold}</strong>
                 </span>
               )}
               <span>
-                今日剩余可领：
-                <strong className="text-slate-900">
-                  {quota.daily_claim_limit > 0 ? `${quota.remaining_daily} / ${quota.daily_claim_limit}` : '不限'}
+                今日可领：
+                <strong className="text-slate-900 font-semibold">
+                  {quota.daily_claim_limit > 0 ? `${quota.remaining_daily}/${quota.daily_claim_limit}` : '不限'}
                 </strong>
               </span>
             </div>
           )}
         </div>
 
-        {/* 常用筛选预设条 */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-xs">
-          <span className="text-slate-400">常用筛选：</span>
-          {savedViews.map((v) => (
-            <div key={v.id} className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 overflow-hidden">
-              <button onClick={() => applyView(v)} className="px-2.5 py-1 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700">
-                {v.name}{v.is_shared ? ' (共享)' : ''}
-              </button>
-              {(v.owner_id === user?.id || (user && ['boss', 'admin'].includes(user.role))) && (
-                <button
-                  onClick={() => handleDeleteView(v.id)}
-                  title="删除预设"
-                  className="px-1.5 py-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+        {/* 2. 筛选与操作工具栏 */}
+        <div className="px-5 py-4 border-b border-[#f0f4f8] space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            {/* 左侧筛选与查询 */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex items-center h-9 rounded-lg border border-[#dce4ef] bg-white hover:border-[#b7d3ff] focus-within:border-[#3f8cff] focus-within:ring-2 focus-within:ring-[#3f8cff]/15 transition-all overflow-hidden">
+                <span className="h-full inline-flex items-center pl-3 pr-2.5 text-[13px] text-slate-500 bg-[#f8fafc] border-r border-[#edf1f7] select-none whitespace-nowrap">
+                  主体
+                </span>
+                <select
+                  value={entityType}
+                  onChange={(e) => {
+                    setEntityType(e.target.value);
+                    setPage(1);
+                  }}
+                  className="h-full pl-2.5 bg-transparent text-[14px] text-slate-800 focus:outline-none cursor-pointer"
                 >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              )}
+                  <option value="">全部</option>
+                  {ENTITY_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="inline-flex items-center h-9 rounded-lg border border-[#dce4ef] bg-white hover:border-[#b7d3ff] focus-within:border-[#3f8cff] focus-within:ring-2 focus-within:ring-[#3f8cff]/15 transition-all overflow-hidden">
+                <span className="h-full inline-flex items-center pl-3 pr-2.5 text-[13px] text-slate-500 bg-[#f8fafc] border-r border-[#edf1f7] select-none whitespace-nowrap">
+                  产品
+                </span>
+                <select
+                  value={product}
+                  onChange={(e) => {
+                    setProduct(e.target.value);
+                    setPage(1);
+                  }}
+                  className="h-full pl-2.5 bg-transparent text-[14px] text-slate-800 focus:outline-none cursor-pointer"
+                >
+                  <option value="">全部</option>
+                  {INTENDED_PRODUCTS.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="inline-flex items-center h-9 rounded-lg border border-[#dce4ef] bg-white hover:border-[#b7d3ff] focus-within:border-[#3f8cff] focus-within:ring-2 focus-within:ring-[#3f8cff]/15 transition-all overflow-hidden">
+                <span className="h-full inline-flex items-center pl-3 pr-2.5 text-[13px] text-slate-500 bg-[#f8fafc] border-r border-[#edf1f7] select-none whitespace-nowrap">
+                  意向度
+                </span>
+                <select
+                  value={tier}
+                  onChange={(e) => {
+                    setTier(e.target.value);
+                    setPage(1);
+                  }}
+                  className="h-full pl-2.5 bg-transparent text-[14px] text-slate-800 focus:outline-none cursor-pointer"
+                >
+                  <option value="">全部</option>
+                  {TIER_ORDER.map((t) => (
+                    <option key={t} value={t}>
+                      {TIER_LABELS[t]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="relative">
+                <input
+                  value={keyword}
+                  onChange={(e) => {
+                    setKeyword(e.target.value);
+                    setPage(1);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      setPage(1);
+                      fetchPool();
+                    }
+                  }}
+                  placeholder="搜索企业名称、税号、联系人"
+                  className="h-9 w-64 pl-3 pr-9 text-xs rounded-lg border border-[#dce4ef] bg-white text-slate-700 placeholder:text-slate-400 focus:outline-none focus:border-[#3f8cff] focus:ring-2 focus:ring-[#3f8cff]/15"
+                />
+                <Search className="w-4 h-4 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPage(1);
+                  fetchPool();
+                }}
+                className="h-9 px-4 rounded-lg bg-[#3f8cff] hover:bg-[#2573e8] text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Search className="w-4 h-4" />
+                查询
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowMoreFilters((v) => !v)}
+                className={cn(
+                  'h-9 px-3 rounded-lg border text-xs inline-flex items-center gap-1.5 transition-colors',
+                  showMoreFilters || activeAdvancedCount > 0
+                    ? 'border-[#bdd8ff] bg-[#eef5ff] text-[#2573e8]'
+                    : 'border-[#dce4ef] bg-white text-slate-600 hover:border-[#b7d3ff] hover:text-[#2573e8]',
+                )}
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+                <span>更多筛选</span>
+                {activeAdvancedCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#3f8cff] text-white text-[12px] leading-none">
+                    {activeAdvancedCount}
+                  </span>
+                )}
+                {showMoreFilters ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
             </div>
-          ))}
-          {!savingView ? (
-            <button
-              onClick={() => setSavingView(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-dashed border-slate-300 text-slate-500 hover:text-indigo-600 hover:border-indigo-300"
-            >
-              <BookmarkPlus className="w-3.5 h-3.5" /> 保存当前筛选
-            </button>
-          ) : (
-            <div className="inline-flex items-center gap-1.5">
-              <input
-                value={viewName}
-                onChange={(e) => setViewName(e.target.value)}
-                placeholder="预设名称"
-                className="px-2 py-1 text-xs rounded-md border border-slate-300 w-32"
-              />
-              <button onClick={handleSaveView} className="px-2 py-1 rounded-md bg-indigo-600 text-white text-xs">保存</button>
-              <button onClick={() => setSavingView(false)} className="px-2 py-1 rounded-md text-slate-500 text-xs">取消</button>
+
+            {/* 右侧主操作按钮组 */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setManualAddOpen(true)}
+                className="h-9 px-3.5 rounded-lg bg-[#3f8cff] hover:bg-[#2573e8] text-white text-xs font-medium inline-flex items-center gap-1.5 shadow-sm transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+                手工新增入池
+              </button>
+              <a
+                href="/api/customers/export?scope=pool"
+                className="h-9 px-3 rounded-lg border border-[#dce4ef] bg-white text-slate-700 hover:border-[#b7d3ff] hover:text-[#2573e8] text-xs inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Download className="w-4 h-4" />
+                导出
+              </a>
+              {canManageImport && (
+                <Link
+                  href="/import"
+                  className="h-9 px-3 rounded-lg border border-[#dce4ef] bg-white text-slate-700 hover:border-[#b7d3ff] hover:text-[#2573e8] text-xs inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+                  批量导表入池
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="h-9 px-3 rounded-lg border border-[#dce4ef] bg-white text-slate-600 hover:bg-slate-50 text-xs inline-flex items-center gap-1.5 transition-colors"
+              >
+                <RotateCcw className="w-4 h-4" />
+                重置
+              </button>
+            </div>
+          </div>
+
+          {/* 展开的高级筛选 & 常用筛选预设 */}
+          {showMoreFilters && (
+            <div className="p-4 rounded-lg bg-[#f7f9fc] border border-[#e5ebf3] space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <select
+                  value={province}
+                  onChange={(e) => {
+                    setProvince(e.target.value);
+                    setCity('');
+                    setDistrict('');
+                    setPage(1);
+                  }}
+                  className="h-9 px-3 text-xs rounded-lg border border-[#dce4ef] bg-white focus:outline-none focus:border-[#3f8cff]"
+                >
+                  <option value="">全部省份</option>
+                  {Object.keys(REGION_OPTIONS).map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={city}
+                  disabled={!province}
+                  onChange={(e) => {
+                    setCity(e.target.value);
+                    setDistrict('');
+                    setPage(1);
+                  }}
+                  className="h-9 px-3 text-xs rounded-lg border border-[#dce4ef] bg-white disabled:bg-slate-100 focus:outline-none focus:border-[#3f8cff]"
+                >
+                  <option value="">全部城市</option>
+                  {cities.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={district}
+                  disabled={!city}
+                  onChange={(e) => {
+                    setDistrict(e.target.value);
+                    setPage(1);
+                  }}
+                  className="h-9 px-3 text-xs rounded-lg border border-[#dce4ef] bg-white disabled:bg-slate-100 focus:outline-none focus:border-[#3f8cff]"
+                >
+                  <option value="">全部区县</option>
+                  {districts.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={tag}
+                  onChange={(e) => {
+                    setTag(e.target.value);
+                    setPage(1);
+                  }}
+                  className="h-9 px-3 text-xs rounded-lg border border-[#dce4ef] bg-white focus:outline-none focus:border-[#3f8cff]"
+                >
+                  <option value="">全部标签</option>
+                  {tagsOptions.map((t) => (
+                    <option key={t} value={t}>
+                      #{t}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={leadSource}
+                  onChange={(e) => {
+                    setLeadSource(e.target.value);
+                    setPage(1);
+                  }}
+                  className="h-9 px-3 text-xs rounded-lg border border-[#dce4ef] bg-white focus:outline-none focus:border-[#3f8cff]"
+                >
+                  <option value="">全部来源</option>
+                  {sourcesOptions.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={hasPhone}
+                  onChange={(e) => {
+                    setHasPhone(e.target.value);
+                    setPage(1);
+                  }}
+                  className="h-9 px-3 text-xs rounded-lg border border-[#dce4ef] bg-white focus:outline-none focus:border-[#3f8cff]"
+                >
+                  <option value="">有无联系方式</option>
+                  <option value="true">仅看有手机号</option>
+                  <option value="false">仅看无手机号</option>
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#e5ebf3] text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-slate-400">常用筛选：</span>
+                  {savedViews.map((v) => (
+                    <div
+                      key={v.id}
+                      className="inline-flex items-center rounded-full border border-[#dce4ef] bg-white overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => applyView(v)}
+                        className="px-2.5 py-0.5 text-slate-700 hover:bg-[#eef5ff] hover:text-[#2573e8]"
+                      >
+                        {v.name}
+                        {v.is_shared ? ' (共享)' : ''}
+                      </button>
+                      {(v.owner_id === user?.id || (user && ['boss', 'admin'].includes(user.role))) && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteView(v.id)}
+                          title="删除预设"
+                          className="px-1.5 py-0.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {!savingView ? (
+                    <button
+                      type="button"
+                      onClick={() => setSavingView(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-dashed border-slate-300 text-slate-500 hover:text-[#2573e8] hover:border-[#3f8cff]"
+                    >
+                      <BookmarkPlus className="w-3 h-3" /> 保存当前筛选
+                    </button>
+                  ) : (
+                    <div className="inline-flex items-center gap-1.5">
+                      <input
+                        value={viewName}
+                        onChange={(e) => setViewName(e.target.value)}
+                        placeholder="预设名称"
+                        className="px-2 py-0.5 text-xs rounded border border-[#dce4ef] bg-white w-32 focus:outline-none focus:border-[#3f8cff]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSaveView}
+                        className="px-2 py-0.5 rounded bg-[#3f8cff] text-white text-xs"
+                      >
+                        保存
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSavingView(false)}
+                        className="px-2 py-0.5 rounded text-slate-500 text-xs"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <label className="inline-flex items-center gap-1.5 text-slate-600 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={includeClaimed}
+                    onChange={(e) => {
+                      setIncludeClaimed(e.target.checked);
+                      setPage(1);
+                    }}
+                    className="rounded border-slate-300 text-[#3f8cff]"
+                  />
+                  显示已被认领（查重用，置灰不可选）
+                </label>
+              </div>
             </div>
           )}
         </div>
 
-        {/* 多维筛选表单 */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 pt-2 border-t border-slate-100">
-          <div className="col-span-2 relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              value={keyword}
-              onChange={(e) => { setKeyword(e.target.value); setPage(1); }}
-              placeholder="搜索企业名称 / 税号 / 联系人"
-              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-            />
+        {/* 3. 双蓝点分区标题 + 批量操作条 */}
+        <div className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="relative inline-flex w-4 h-3.5 items-center shrink-0" aria-hidden="true">
+              <span className="w-2.5 h-2.5 rounded-full bg-[#3f8cff]" />
+              <span className="w-2.5 h-2.5 rounded-full bg-[#90beff]/80 -ml-1.5 mt-1" />
+            </span>
+            <h2 className="text-[16px] font-semibold text-slate-800">{activePoolName}</h2>
+            <span className="text-[13px] text-slate-400">共 {total} 家企业 · 公海手机号服务端脱敏</span>
           </div>
 
-          <select
-            value={province}
-            onChange={(e) => { setProvince(e.target.value); setCity(''); setDistrict(''); setPage(1); }}
-            className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
-          >
-            <option value="">全部省份</option>
-            {Object.keys(REGION_OPTIONS).map((p) => <option key={p} value={p}>{p}</option>)}
-          </select>
-
-          <select
-            value={city}
-            disabled={!province}
-            onChange={(e) => { setCity(e.target.value); setDistrict(''); setPage(1); }}
-            className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white disabled:bg-slate-50"
-          >
-            <option value="">全部城市</option>
-            {cities.map((c) => <option key={c} value={c}>{c}</option>)}
-          </select>
-
-          <select
-            value={district}
-            disabled={!city}
-            onChange={(e) => { setDistrict(e.target.value); setPage(1); }}
-            className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white disabled:bg-slate-50"
-          >
-            <option value="">全部区县</option>
-            {districts.map((d) => <option key={d} value={d}>{d}</option>)}
-          </select>
-
-          <select value={entityType} onChange={(e) => { setEntityType(e.target.value); setPage(1); }} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white">
-            <option value="">全部主体类型</option>
-            {ENTITY_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-          </select>
-
-          <select value={product} onChange={(e) => { setProduct(e.target.value); setPage(1); }} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white">
-            <option value="">全部意向产品</option>
-            {INTENDED_PRODUCTS.map((t) => <option key={t} value={t}>{t}</option>)}
-          </select>
-
-          <select value={tier} onChange={(e) => { setTier(e.target.value); setPage(1); }} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white">
-            <option value="">全部客户分级</option>
-            <option value="A">A 级（重点高潜）</option>
-            <option value="B">B 级（标准意向）</option>
-            <option value="C">C 级（长尾培育）</option>
-          </select>
-
-          <select value={tag} onChange={(e) => { setTag(e.target.value); setPage(1); }} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white">
-            <option value="">全部标签</option>
-            {tagsOptions.map((t) => <option key={t} value={t}>#{t}</option>)}
-          </select>
-
-          <select value={leadSource} onChange={(e) => { setLeadSource(e.target.value); setPage(1); }} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white">
-            <option value="">全部来源</option>
-            {sourcesOptions.map((s) => <option key={s} value={s}>{s}</option>)}
-          </select>
-
-          <select value={hasPhone} onChange={(e) => { setHasPhone(e.target.value); setPage(1); }} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white">
-            <option value="">有无联系方式</option>
-            <option value="true">仅看有手机号</option>
-            <option value="false">仅看无手机号</option>
-          </select>
-
-          <button
-            onClick={resetFilters}
-            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
-          >
-            <RotateCcw className="w-3.5 h-3.5" /> 重置筛选
-          </button>
-        </div>
-      </div>
-
-      {/* 批量操作栏 + 表格 */}
-      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 text-[13px] text-slate-500 cursor-pointer select-none mr-1">
+              <input
+                type="checkbox"
+                checked={includeClaimed}
+                onChange={(e) => {
+                  setIncludeClaimed(e.target.checked);
+                  setPage(1);
+                }}
+                className="w-4 h-4 rounded border-slate-300 text-[#3f8cff]"
+              />
+              显示已被认领
+            </label>
             <button
-              onClick={toggleAll}
-              disabled={selectableItems.length === 0}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 hover:text-indigo-700 disabled:opacity-40"
+              type="button"
+              disabled={selectedClaimableIds.length === 0 || claiming || !canClaimRole}
+              onClick={() => handleClaim(selectedClaimableIds)}
+              className="h-9 px-3.5 rounded-lg bg-[#3f8cff] hover:bg-[#2573e8] text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
-              <CheckSquare className="w-4 h-4" />
-              {allSelected ? '取消全选本页' : `全选本页可领 (${selectableItems.length})`}
+              <UserPlus className="w-4 h-4" />
+              批量加入我库{selectedClaimableIds.length > 0 ? ` (${selectedClaimableIds.length})` : ''}
             </button>
-            <button
-              disabled={selectedIds.length === 0 || claiming || !canClaimRole}
-              onClick={() => handleClaim(selectedIds)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              批量加入我的客户库 {selectedIds.length > 0 ? `(已选 ${selectedIds.length} 家)` : ''}
-            </button>
-            {user?.role === 'sales_manager' && quota?.team_quota && (
+            {hasAnyDeletablePool && (
               <button
-                disabled={selectedIds.length === 0 || assigning}
-                onClick={() => setAssignModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs font-medium hover:bg-indigo-100 disabled:opacity-40 disabled:cursor-not-allowed"
+                type="button"
+                disabled={selectedDeletableItems.length === 0 || deleting}
+                onClick={() => {
+                  setDeleteReason('');
+                  setDeleteTargets(selectedDeletableItems);
+                }}
+                className="h-9 px-3.5 rounded-lg border border-rose-200 bg-rose-50/80 text-rose-700 hover:bg-rose-100 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
-                <ArrowLeftRight className="w-3.5 h-3.5" />
-                分配给团队销售 {selectedIds.length > 0 ? `(${selectedIds.length})` : ''}
+                <Trash2 className="w-4 h-4" />
+                批量删除{selectedDeletableItems.length > 0 ? ` (${selectedDeletableItems.length})` : ''}
               </button>
             )}
-            <span className="text-xs text-slate-400">共匹配 {total} 条</span>
+            {user?.role === 'sales_manager' && quota?.team_quota && (
+              <button
+                type="button"
+                disabled={selectedIds.length === 0 || assigning}
+                onClick={() => setAssignModalOpen(true)}
+                className="h-9 px-3.5 rounded-lg border border-[#bdd8ff] bg-[#eef5ff] text-[#2573e8] hover:bg-[#dbe9ff] text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              >
+                <ArrowLeftRight className="w-4 h-4" />
+                分配给团队{selectedIds.length > 0 ? ` (${selectedIds.length})` : ''}
+              </button>
+            )}
           </div>
-
-          <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={includeClaimed}
-              onChange={(e) => { setIncludeClaimed(e.target.checked); setPage(1); }}
-              className="rounded border-slate-300 text-indigo-600"
-            />
-            显示已被认领（查重用，置灰不可选）
-          </label>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-slate-50 text-slate-500 border-b border-slate-100">
-              <tr>
-                <th className="w-10 px-4 py-2.5">
-                  <input
-                    type="checkbox"
-                    checked={allSelected}
-                    disabled={selectableItems.length === 0}
-                    onChange={toggleAll}
-                    className="rounded border-slate-300 text-indigo-600"
-                  />
-                </th>
-                <th className="px-3 py-2.5 font-medium">企业名称 / 地区</th>
-                <th className="px-3 py-2.5 font-medium">主体类型</th>
-                <th className="px-3 py-2.5 font-medium">意向产品 / 标签</th>
-                <th className="px-3 py-2.5 font-medium">分级</th>
-                <th className="px-3 py-2.5 font-medium">主联系人 / 手机</th>
-                <th className="px-3 py-2.5 font-medium">状态 / 冷却</th>
-                <th className="px-4 py-2.5 font-medium text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loading ? (
-                <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">加载客户池数据中...</td>
-                </tr>
-              ) : items.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">当前筛选条件下暂无客户</td>
-                </tr>
-              ) : (
-                items.map((item) => {
-                  const isChecked = selectedIds.includes(item.id);
-                  const disabledRow = !item.can_claim;
-                  return (
-                    <tr
-                      key={item.id}
-                      className={disabledRow ? 'bg-slate-50/70 text-slate-400' : 'hover:bg-indigo-50/30 transition-colors'}
-                    >
-                      <td className="px-4 py-3">
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          disabled={disabledRow}
-                          onChange={() => toggleOne(item.id)}
-                          className="rounded border-slate-300 text-indigo-600 disabled:opacity-40"
-                        />
-                      </td>
-                      <td className="px-3 py-3 max-w-[260px]">
-                        <Link
-                          href={`/customers/${item.id}`}
-                          className={`font-medium text-sm truncate block hover:text-indigo-600 hover:underline ${disabledRow ? 'text-slate-500' : 'text-slate-900'}`}
-                        >
-                          {item.company_name}
-                        </Link>
-                        <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-2">
-                          <span>{[item.city, item.district].filter(Boolean).join('·') || '地区待补'}</span>
-                          <span>·</span>
-                          <span>{item.pool_name}</span>
-                          {!item.credit_code && (
-                            <span className="px-1 rounded bg-amber-50 text-amber-700 border border-amber-100">税号待补</span>
+        {/* 4. 上下双层结构化企业卡片列表（大字号、不截断、不拥挤） */}
+        <div className="px-5 pb-5 space-y-3.5 min-h-[260px]">
+          {loading ? (
+            <div className="py-16 text-center text-sm text-slate-400">加载客户池数据中...</div>
+          ) : items.length === 0 ? (
+            <div className="py-16 text-center text-sm text-slate-400">当前筛选条件下暂无客户</div>
+          ) : (
+            items.map((item, idx) => {
+              const isChecked = selectedIds.includes(item.id);
+              const disabledRow = !item.can_claim;
+              const disabledCheckbox = !isRowSelectable(item);
+              const seqNo = String((page - 1) * PAGE_SIZE + idx + 1).padStart(2, '0');
+              const isClaimed = item.pool_status !== 'in_pool';
+              const regionLabel = [item.city, item.district].filter(Boolean).join('·') || '地区待补';
+
+              return (
+                <div
+                  key={item.id}
+                  className={cn(
+                    'relative rounded-xl border px-5 py-4 transition-all',
+                    disabledRow
+                      ? 'bg-[#f8fafc] border-[#e5ebf3] text-slate-500'
+                      : isChecked
+                        ? 'bg-[#f7fbff] border-[#3f8cff] shadow-[0_2px_10px_rgba(63,140,255,0.08)]'
+                        : 'bg-white border-[#e5ebf3] hover:border-[#b7d3ff] hover:shadow-[0_2px_12px_rgba(63,140,255,0.09)]',
+                  )}
+                >
+                  {/* 上层：企业身份 + 状态标签 + 决策操作 */}
+                  <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-3.5">
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        disabled={disabledCheckbox}
+                        onChange={() => toggleOne(item.id)}
+                        className="mt-1 w-[18px] h-[18px] rounded border-slate-300 text-[#3f8cff] focus:ring-[#3f8cff]/30 disabled:opacity-40 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        {/* 第一行：序号 + 完整企业名 + 复制 + 类型/公海状态/意向度标签 */}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="shrink-0 px-2 py-0.5 rounded-md bg-[#eef5ff] text-[#2573e8] text-[13px] font-semibold font-mono leading-tight">
+                            {seqNo}
+                          </span>
+                          <Link
+                            href={`/customers/${item.id}`}
+                            title={item.company_name}
+                            className={cn(
+                              'text-[16px] font-semibold leading-snug hover:text-[#3f8cff] hover:underline',
+                              disabledRow ? 'text-slate-600' : 'text-slate-900',
+                            )}
+                          >
+                            {item.company_name}
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => copyText(item.company_name, '企业名称')}
+                            title="复制企业名称"
+                            className="shrink-0 text-slate-400 hover:text-[#3f8cff]"
+                          >
+                            <Copy className="w-4 h-4" />
+                          </button>
+                          {item.entity_type && (
+                            <span className="shrink-0 px-2.5 py-0.5 rounded-md bg-[#eef5ff] text-[#2573e8] text-[13px] font-medium leading-tight">
+                              {item.entity_type}
+                            </span>
+                          )}
+                          {isClaimed ? (
+                            <span className="shrink-0 px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[13px] font-medium leading-tight">
+                              {POOL_STATUS_LABELS[item.pool_status]}
+                            </span>
+                          ) : item.in_cooldown ? (
+                            <span
+                              className="shrink-0 px-2.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-700 text-[13px] font-medium leading-tight inline-flex items-center gap-1"
+                              title={`冷却至 ${formatDate(item.cooldown_until)}`}
+                            >
+                              <Clock className="w-3.5 h-3.5 shrink-0" />
+                              冷却中
+                            </span>
+                          ) : (
+                            <span className="shrink-0 px-2.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[13px] font-medium leading-tight">
+                              可认领{item.reclaim_count > 0 ? ` · 退${item.reclaim_count}` : ''}
+                            </span>
+                          )}
+                          {item.tier ? (
+                            <span
+                              className={cn(
+                                'shrink-0 px-2.5 py-0.5 rounded-md border text-[13px] font-semibold leading-tight',
+                                item.tier === 'A'
+                                  ? 'bg-rose-50 text-rose-600 border-rose-200'
+                                  : item.tier === 'B'
+                                    ? 'bg-amber-50 text-amber-600 border-amber-200'
+                                    : item.tier === 'C'
+                                      ? 'bg-sky-50 text-sky-600 border-sky-200'
+                                      : 'bg-slate-100 text-slate-500 border-slate-200',
+                              )}
+                            >
+                              {formatTierLabel(item.tier)}
+                            </span>
+                          ) : (
+                            <span className="shrink-0 px-2.5 py-0.5 rounded-md border border-dashed border-slate-300 bg-slate-50 text-slate-400 text-[13px] leading-tight">
+                              未评估
+                            </span>
                           )}
                         </div>
-                      </td>
-                      <td className="px-3 py-3 whitespace-nowrap">{item.entity_type || '-'}</td>
-                      <td className="px-3 py-3 max-w-[220px]">
-                        <div className="flex flex-wrap gap-1">
-                          {item.intended_products.map((p) => (
-                            <span key={p} className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[11px]">
-                              {p}
-                            </span>
-                          ))}
-                          {item.ai_tags.slice(0, 2).map((t) => (
-                            <span key={t} className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px]">
-                              #{t}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        {item.tier ? (
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                              item.tier === 'A'
-                                ? 'bg-rose-50 text-rose-700 border border-rose-100'
-                                : item.tier === 'B'
-                                  ? 'bg-amber-50 text-amber-700 border border-amber-100'
-                                  : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            {item.tier} 级
+
+                        {/* 第二行：统一社会信用代码 + 所属分池 */}
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-slate-500">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="text-slate-400">统一社会信用代码：</span>
+                            <span className="font-mono text-slate-700">{item.credit_code || '待补全'}</span>
+                            {item.credit_code && (
+                              <button
+                                type="button"
+                                onClick={() => copyText(item.credit_code!, '统一社会信用代码')}
+                                title="复制税号"
+                                className="text-slate-400 hover:text-[#3f8cff]"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </span>
-                        ) : '-'}
-                      </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        <div className={disabledRow ? 'text-slate-500' : 'text-slate-800'}>
-                          {item.primary_contact_name || '-'}
-                          {item.primary_contact_role ? <span className="text-slate-400"> ({item.primary_contact_role})</span> : null}
+                          <span className="text-slate-300">|</span>
+                          <span className="text-slate-500">{item.pool_name}</span>
                         </div>
-                        <div className="font-mono text-[11px] mt-0.5 flex items-center gap-1">
+                      </div>
+                    </div>
+
+                    {/* 右侧操作按钮组（主次清晰分层） */}
+                    <div className="shrink-0 flex flex-wrap items-center gap-2 lg:pl-4">
+                      <button
+                        type="button"
+                        disabled={disabledRow || claiming || !canClaimRole}
+                        onClick={() => handleClaim([item.id])}
+                        className="h-9 px-3.5 rounded-lg bg-[#3f8cff] hover:bg-[#2573e8] text-white text-[14px] font-medium inline-flex items-center gap-1.5 shadow-xs disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap transition-colors"
+                      >
+                        <UserPlus className="w-4 h-4" />
+                        <span>加入我库</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewId(item.id)}
+                        className="h-9 px-3 rounded-lg border border-[#dce4ef] bg-white text-slate-700 hover:border-[#3f8cff] hover:text-[#2573e8] text-[14px] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                      >
+                        <Eye className="w-4 h-4" />
+                        <span>预览</span>
+                      </button>
+                      <Link
+                        href={`/customers/${item.id}`}
+                        className="h-9 px-3 rounded-lg border border-[#dce4ef] bg-white text-slate-700 hover:border-[#3f8cff] hover:text-[#2573e8] text-[14px] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                      >
+                        <FileText className="w-4 h-4" />
+                        <span>详情</span>
+                      </Link>
+                      {canDeleteItem(item) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteReason('');
+                            setDeleteTargets([item]);
+                          }}
+                          className="h-9 px-3 rounded-lg border border-transparent text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 text-[14px] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>删除</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 下层：浅灰底 12 列结构化信息条（完整展示、呼吸感充足） */}
+                  <div className="mt-3.5 bg-[#f7f9fc] rounded-lg border border-[#edf2f8] px-4 py-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-x-5 gap-y-3">
+                    <div className="lg:col-span-3 min-w-0">
+                      <div className="text-[13px] text-slate-400 mb-1.5">意向产品</div>
+                      <ProductTagBadges products={item.intended_products} maxVisible={3} size="sm" />
+                    </div>
+
+                    <div className="lg:col-span-2 min-w-0">
+                      <div className="text-[13px] text-slate-400 mb-1">所在地区</div>
+                      <div className="text-[14px] font-medium text-slate-800 break-words" title={regionLabel}>
+                        {regionLabel}
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-3 min-w-0">
+                      <div className="text-[13px] text-slate-400 mb-1">主联系人</div>
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                        <span className="text-[14px] font-semibold text-slate-800">
+                          {item.primary_contact_name || '--'}
+                        </span>
+                        <span className="font-mono text-[13.5px] text-slate-600 inline-flex items-center gap-1">
                           <span>{item.primary_contact_phone || '无号码'}</span>
                           {item.is_phone_masked && (
-                            <span title="认领至我的客户库后可见完整号码" className="text-amber-600">
-                              <Lock className="w-3 h-3" />
+                            <span title="认领至我的客户库后可见完整号码">
+                              <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                             </span>
                           )}
-                        </div>
-                      </td>
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        {item.pool_status !== 'in_pool' ? (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-700 text-[11px]">
-                            {item.owner_name || POOL_STATUS_LABELS[item.pool_status]}跟进中
-                          </span>
-                        ) : item.in_cooldown ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[11px]">
-                            <Clock className="w-3 h-3" /> 冷却至 {formatDate(item.cooldown_until)}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100 text-[11px]">
-                            可认领
-                            {item.reclaim_count > 0 ? ` · 退回${item.reclaim_count}次` : ''}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            onClick={() => setPreviewId(item.id)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-600 hover:text-indigo-700 hover:border-indigo-200"
-                          >
-                            <Eye className="w-3 h-3" /> 预览
-                          </button>
-                          <button
-                            disabled={disabledRow || claiming}
-                            onClick={() => handleClaim([item.id])}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-35 disabled:cursor-not-allowed"
-                          >
-                            加入我库
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-2 min-w-0">
+                      <div className="text-[13px] text-slate-400 mb-1">{isClaimed ? '当前归属' : '客户来源'}</div>
+                      <div
+                        className="text-[14px] font-medium text-slate-800 break-words"
+                        title={isClaimed ? item.owner_name || '' : item.lead_source || ''}
+                      >
+                        {isClaimed ? item.owner_name || '已认领' : item.lead_source || '--'}
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-2 min-w-0">
+                      <div className="text-[13px] text-slate-400 mb-1">入池日期</div>
+                      <div className="text-[14px] font-medium font-mono text-slate-700">
+                        {formatDate(item.created_at) || '--'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
 
-        {/* 分页 */}
-        <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-          <span>第 {page} 页 · 每页 20 条 · 共 {total} 条</span>
-          <div className="flex gap-2">
-            <button
-              disabled={page <= 1}
-              onClick={() => setPage((p) => Math.max(p - 1, 1))}
-              className="px-3 py-1 rounded-md border border-slate-200 bg-white disabled:opacity-40"
-            >
-              上一页
-            </button>
-            <button
-              disabled={page * 20 >= total}
-              onClick={() => setPage((p) => p + 1)}
-              className="px-3 py-1 rounded-md border border-slate-200 bg-white disabled:opacity-40"
-            >
-              下一页
-            </button>
-          </div>
-        </div>
+        {/* 5. 底部固定全选分页条 */}
+        <PaginationBar
+          allSelected={allSelected}
+          disableSelectAll={selectableItems.length === 0}
+          selectedCount={selectedIds.length}
+          onToggleAll={toggleAll}
+          page={page}
+          pageSize={PAGE_SIZE}
+          total={total}
+          onPageChange={setPage}
+          onRefresh={fetchPool}
+          loading={loading}
+        />
       </div>
 
       {/* 抽屉与弹窗 */}
@@ -735,6 +1109,13 @@ export default function PoolPage() {
         customerId={previewId}
         onClose={() => setPreviewId(null)}
         onClaim={(id) => handleClaim([id])}
+        canDelete={Boolean(previewItem && canDeleteItem(previewItem))}
+        canEditTier={Boolean(user && ['boss', 'admin', 'sales_manager'].includes(user.role))}
+        onTierUpdated={fetchPool}
+        onDelete={(item) => {
+          setDeleteReason('');
+          setDeleteTargets([item]);
+        }}
       />
       <ManualAddDrawer
         open={manualAddOpen}
@@ -756,20 +1137,70 @@ export default function PoolPage() {
         }}
       />
       <ClaimResultModal result={claimResult} onClose={() => setClaimResult(null)} />
+      {deleteTargets.length > 0 && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-md shadow-xl overflow-hidden text-xs">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center gap-2 font-semibold text-sm text-rose-700">
+              <Trash2 className="w-4 h-4" /> 确认删除客户池客户（{deleteTargets.length} 家）
+            </div>
+            <div className="p-5 space-y-3">
+              <div className="p-3 rounded-lg bg-rose-50/70 border border-rose-100 text-rose-800 space-y-1">
+                <div className="font-medium">待删除公海客户：</div>
+                <div className="text-slate-700 leading-relaxed">
+                  {deleteTargets.slice(0, 5).map((item) => item.company_name).join('、')}
+                  {deleteTargets.length > 5 ? ` 等 ${deleteTargets.length} 家` : ''}
+                </div>
+                <div className="text-[13px] text-rose-600 pt-1">
+                  采用安全软删除（标记无效并从公海移除），同时保留完整操作审计日志；若后续重新录入同税号企业不会冲突。
+                </div>
+              </div>
+              <label className="block space-y-1">
+                <span className="text-slate-600">删除原因（可选）</span>
+                <input
+                  value={deleteReason}
+                  onChange={(e) => setDeleteReason(e.target.value)}
+                  placeholder="例如：重复脏数据 / 已注销企业 / 误导入测试数据"
+                  maxLength={200}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-200 focus:outline-none focus:border-[#3f8cff]"
+                />
+              </label>
+            </div>
+            <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTargets([])}
+                className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-slate-600"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleConfirmDeleteCustomers}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-medium disabled:opacity-45"
+              >
+                {deleting ? '删除中...' : '确认删除'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {assignModalOpen && quota?.team_quota && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-sm shadow-xl overflow-hidden text-xs">
-            <div className="px-5 py-4 border-b border-slate-100 font-semibold text-sm text-slate-900">
+          <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-md shadow-xl overflow-hidden text-xs">
+            <div className="px-5 py-4 border-b border-slate-100 font-semibold text-base text-slate-900">
               将 {selectedIds.length} 家客户分配给团队成员
             </div>
             <div className="p-5 space-y-2.5">
               <div className="text-slate-500">选择接收成员（展示当前分池持有 / 上限）：</div>
-              <div className="space-y-1.5 max-h-60 overflow-y-auto">
+              <div className="space-y-2 max-h-64 overflow-y-auto">
                 {quota.team_quota.members.map((m) => (
                   <label
                     key={m.user_id}
-                    className={`flex items-center justify-between p-2.5 rounded-lg border cursor-pointer ${
-                      assignOwnerId === m.user_id ? 'border-indigo-500 bg-indigo-50' : 'border-slate-200 hover:bg-slate-50'
+                    className={`flex items-center justify-between p-3 rounded-lg border cursor-pointer ${
+                      assignOwnerId === m.user_id
+                        ? 'border-[#3f8cff] bg-[#eef5ff]'
+                        : 'border-slate-200 hover:bg-slate-50'
                     }`}
                   >
                     <div className="flex items-center gap-2">
@@ -780,20 +1211,29 @@ export default function PoolPage() {
                         onChange={() => setAssignOwnerId(m.user_id)}
                       />
                       <span className="font-medium text-slate-900">{m.full_name}</span>
-                      <span className="text-[10px] text-slate-400">{ROLE_LABELS[m.role]}</span>
+                      <span className="text-[12px] text-slate-400">{ROLE_LABELS[m.role]}</span>
                     </div>
-                    <span className="font-mono text-[11px] text-indigo-700">
+                    <span className="font-mono text-[13px] text-[#2573e8]">
                       {m.hold_count} / {m.max_hold_count}
                     </span>
                   </label>
                 ))}
               </div>
             </div>
-            <div className="px-5 py-3 border-t border-slate-100 bg-slate-50 flex justify-end gap-2">
-              <button onClick={() => setAssignModalOpen(false)} className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600">
+            <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setAssignModalOpen(false)}
+                className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-slate-600"
+              >
                 取消
               </button>
-              <button disabled={!assignOwnerId || assigning} onClick={handleAssignToMember} className="px-4 py-1.5 rounded-lg bg-indigo-600 text-white font-medium disabled:opacity-40">
+              <button
+                type="button"
+                disabled={!assignOwnerId || assigning}
+                onClick={handleAssignToMember}
+                className="px-4 py-2 rounded-lg bg-[#3f8cff] hover:bg-[#2573e8] text-white font-medium disabled:opacity-40"
+              >
                 {assigning ? '分配中...' : '确认分配'}
               </button>
             </div>

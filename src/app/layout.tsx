@@ -3,7 +3,7 @@ import './globals.css';
 import { AppShell } from '@/components/AppShell';
 
 export const metadata: Metadata = {
-  title: '乐智蜂客户 CRM · 公共客户池与个人客户库',
+  title: '智算盈 CRM · 公共客户池与个人客户库',
   description: '面向多产品财税 SaaS 的智能客户池、并发防撞单认领与防囤客自动回收系统',
 };
 

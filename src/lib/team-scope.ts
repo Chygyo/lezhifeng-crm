@@ -212,3 +212,23 @@ export function canClaimFromPool(
   if (!pool.is_active || !pool.allowed_roles.includes(user.role)) return false;
   return canViewPool(user, pool, teams);
 }
+
+/**
+ * 判断用户是否可管理指定客户池（配置规则、删除分池、删除池内公海客户）：
+ * - boss / admin：全部客户池（公司池 + 所有团队专属池）
+ * - sales_manager：仅限本人所管团队的专属客户池（team_id 非空且属于所管团队）
+ * - 其他角色：禁止
+ */
+export function canManagePool(
+  user: Pick<UserProfile, 'id' | 'role' | 'team_id'>,
+  pool: Pick<CustomerPool, 'team_id'>,
+  teams: SalesTeam[],
+): boolean {
+  if (user.role === 'boss' || user.role === 'admin') return true;
+  if (user.role === 'sales_manager') {
+    if (!pool.team_id) return false;
+    const scope = resolveManagedTeamScope(user, teams, []);
+    return scope.managedTeamIds.has(pool.team_id);
+  }
+  return false;
+}

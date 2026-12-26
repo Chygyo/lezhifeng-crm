@@ -4,13 +4,16 @@ import path from 'node:path';
 import * as XLSX from 'xlsx';
 import { callAiJson } from './ai-provider';
 import { HttpError } from './auth';
+import { CITY_TO_PROVINCE, DISTRICT_CANDIDATES, PROVINCE_LIST, REGION_OPTIONS } from './china-regions';
 import { withLocalDb } from './local-db';
 import { normalizeCompanyName, normalizeCreditCode, normalizePhone } from './mask';
 import { createSupabaseDataClient, createSupabaseServiceClient, isSupabaseConfigured } from './supabase/server';
 import { canUploadToPool, resolveManagedTeamScope } from './team-scope';
-import type {
-  AiSourceLabel,
+import {
+  TIER_LABELS,
+  type AiSourceLabel,
   ColumnMappingItem,
+  ContactMatchSource,
   Customer,
   CustomerContact,
   CustomerPool,
@@ -39,7 +42,7 @@ export const STANDARD_TEMPLATE_HEADERS = [
   '主体类型',
   '纳税人类型',
   '意向产品',
-  '客户分级',
+  '意向度等级',
   '省份',
   '城市',
   '区县',
@@ -56,7 +59,7 @@ const FIELD_TO_TEMPLATE_COLUMNS: Partial<Record<ImportTargetField, string[]>> = 
   entity_type: ['主体类型'],
   taxpayer_type: ['纳税人类型'],
   intended_products: ['意向产品'],
-  tier: ['客户分级'],
+  tier: ['意向度等级'],
   province: ['省份'],
   city: ['城市'],
   district: ['区县'],
@@ -163,9 +166,12 @@ const MOBILE_RE = /^1[3-9]\d{9}$/;
 const LANDLINE_RE = /^0\d{2,3}-?\d{7,8}(?:-\d{1,5})?$/;
 const HOTLINE_RE = /^[48]00-?\d{3}-?\d{4}$/;
 
+const PHONE_EMBEDDED_RE = /(?:1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}|0\d{2,3}-?\d{7,8}(?:-\d{1,5})?|[48]00-?\d{3}-?\d{4})/g;
+
 /**
  * 智能拆分同一单元格/多列合并的多个电话号码（支持 ; ； , ， 、 / | 换行 空格 分隔）。
  * 去重并优先将 11 位手机号排为主号码，其余有效号码放入 additional，仅真正非法片段进入 invalidTokens。
+ * 当单元格内附带联系人姓名或标签（如 "13800001111(钱经理)"、"钱经理：13800001111"）且成功提取到有效号码时，不会将纯文字误报为格式异常。
  */
 export function parseMultiPhones(raw: string | null | undefined): ParsedMultiPhones {
   if (!raw || !raw.trim()) {
@@ -180,23 +186,20 @@ export function parseMultiPhones(raw: string | null | undefined): ParsedMultiPho
   const others: string[] = [];
   const seen = new Set<string>();
   const invalidTokens: string[] = [];
+  const textOnlyTokens: string[] = [];
 
-  for (const tok of tokens) {
-    if (PHONE_PLACEHOLDER_RE.test(tok)) continue;
-    // 去掉括注标签（如 "13800001234(微信)" -> "13800001234"）
-    const strippedNote = tok.replace(/[（(][^）)]*[）)]/g, '').trim();
-    const candidate = strippedNote
+  const pushValidPhone = (rawPhone: string): boolean => {
+    const candidate = rawPhone
       .replace(/^\+?86[\s\-]?/, '')
       .replace(/[\s()（）+]/g, '');
-
-    if (!candidate || PHONE_PLACEHOLDER_RE.test(candidate)) continue;
+    if (!candidate || PHONE_PLACEHOLDER_RE.test(candidate)) return false;
 
     if (MOBILE_RE.test(candidate)) {
       if (!seen.has(candidate)) {
         seen.add(candidate);
         mobiles.push(candidate);
       }
-      continue;
+      return true;
     }
 
     const digitsOnly = candidate.replace(/-/g, '');
@@ -205,7 +208,7 @@ export function parseMultiPhones(raw: string | null | undefined): ParsedMultiPho
         seen.add(digitsOnly);
         mobiles.push(digitsOnly);
       }
-      continue;
+      return true;
     }
 
     if (LANDLINE_RE.test(candidate) || HOTLINE_RE.test(candidate) || /^0\d{9,11}$/.test(digitsOnly)) {
@@ -214,6 +217,31 @@ export function parseMultiPhones(raw: string | null | undefined): ParsedMultiPho
         seen.add(digitsOnly);
         others.push(normalized);
       }
+      return true;
+    }
+    return false;
+  };
+
+  for (const tok of tokens) {
+    if (PHONE_PLACEHOLDER_RE.test(tok)) continue;
+    // 去掉括注标签（如 "13800001234(微信)" 或 "13800001234(钱经理)" -> "13800001234"）
+    const strippedNote = tok.replace(/[（(][^）)]*[）)]/g, '').trim();
+
+    if (pushValidPhone(strippedNote)) continue;
+
+    // 尝试从混合文本中提取内嵌号码（如 "钱经理：13800001111"、"电话:13800001111"）
+    const embedded = tok.match(PHONE_EMBEDDED_RE) ?? [];
+    if (embedded.length > 0) {
+      let matchedAny = false;
+      for (const em of embedded) {
+        if (pushValidPhone(em)) matchedAny = true;
+      }
+      if (matchedAny) continue;
+    }
+
+    // 完全不含数字的纯文字（如 "钱经理"、"王会计"、"联系电话"）暂存，若整格有有效号则不误报
+    if (!/\d/.test(tok)) {
+      textOnlyTokens.push(tok);
       continue;
     }
 
@@ -221,6 +249,9 @@ export function parseMultiPhones(raw: string | null | undefined): ParsedMultiPho
   }
 
   const all = [...mobiles, ...others];
+  if (all.length === 0 && textOnlyTokens.length > 0) {
+    invalidTokens.push(...textOnlyTokens);
+  }
   return {
     primary: all[0] ?? null,
     additional: all.slice(1),
@@ -247,6 +278,17 @@ export interface StandardTemplateRowInput {
   notes?: string | null;
 }
 
+export function parseTierValue(raw: string | null | undefined): CustomerTier | null {
+  if (!raw) return null;
+  const s = String(raw).trim().toUpperCase();
+  if (!s) return null;
+  if (/高意向|强意向|很意向|高|^A级?$/.test(s)) return 'A';
+  if (/中意向|一般意向|中等|中|^B级?$/.test(s)) return 'B';
+  if (/低意向|弱意向|观望|低|^C级?$/.test(s)) return 'C';
+  if (/无意向|暂无意向|明确拒绝|拒绝|无|^D级?$/.test(s)) return 'D';
+  return null;
+}
+
 function rowToStandardTemplateArray(r: StandardTemplateRowInput): string[] {
   const allPhones = [
     ...(r.contact_phone ? [r.contact_phone] : []),
@@ -259,7 +301,7 @@ function rowToStandardTemplateArray(r: StandardTemplateRowInput): string[] {
     r.entity_type ?? '',
     r.taxpayer_type ?? '',
     (r.intended_products ?? []).join('/'),
-    r.tier ?? '',
+    r.tier ? (TIER_LABELS[r.tier] ?? '') : '',
     r.province ?? '',
     r.city ?? '',
     r.district ?? '',
@@ -307,7 +349,7 @@ export function buildBlankStandardTemplateXlsxBuffer(): Buffer {
       credit_code: '91350503MA99DEMO01',
       entity_type: '持证代账机构',
       taxpayer_type: '一般纳税人',
-      intended_products: ['代账+AI开票双品'],
+      intended_products: ['乐智蜂基础版', 'AI开票'],
       tier: 'A',
       province: '福建省',
       city: '泉州市',
@@ -375,9 +417,8 @@ export function parseStandardTemplateWorkbook(buffer: Buffer): StandardTemplateR
     const row = aoa[r] ?? [];
     const company_name = cleanCellValue(row[compIdx]).trim();
     if (!company_name) continue;
-    const tierRaw = getVal(row, '客户分级').toUpperCase();
-    const tier: CustomerTier | null =
-      tierRaw === 'A' || tierRaw === 'B' || tierRaw === 'C' ? tierRaw : null;
+    const tierRaw = getVal(row, '意向度等级') || getVal(row, '客户分级');
+    const tier: CustomerTier | null = parseTierValue(tierRaw);
     const prodsRaw = getVal(row, '意向产品');
     const intended_products = prodsRaw
       ? prodsRaw.split(/[,，、;/]/).map((s) => s.trim()).filter(Boolean)
@@ -703,8 +744,17 @@ function guessFieldByRule(header: string, samples: string[]): { target_field: Im
   if (/信用代码|税号|纳税人识别码|纳税识别号|纳税人识别号|credit_code|tax_no|统一代码|注册号/.test(h)) {
     return { target_field: 'credit_code', confidence: 0.96, reason: '表头匹配统一社会信用代码/税号语义' };
   }
-  if (/法人及电话|老板及电话|联系(人)?及?(电话|手机)|contact_composite|联系方式/.test(h) || (/法人|老板|联系/.test(h) && /1[3-9]\d{9}/.test(sampleText))) {
-    return { target_field: 'contact_composite', confidence: 0.9, reason: '检测到姓名与手机号复合列，将自动拆分' };
+  if (/手机.*(联系人|姓名|对应|归属|人)|电话.*(联系人|姓名|对应|归属|人)|号码.*(联系人|姓名|对应|归属|人)|联系方式.*(联系人|姓名)/i.test(h)) {
+    return { target_field: 'contact_name', confidence: 0.93, reason: '优先级① 手机号对应联系人' };
+  }
+  const hasPhonePairedSample =
+    samples.length > 0 &&
+    samples.some((s) => /1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}|0\d{2,3}-?\d{7,8}/.test(s) && Boolean(extractPhonePairedContact([s], null)));
+  if (
+    /法人及电话|老板及电话|联系(人)?及?(电话|手机)|contact_composite|联系方式/.test(h) ||
+    (/法人|老板|联系|手机|电话|号码/i.test(h) && hasPhonePairedSample)
+  ) {
+    return { target_field: 'contact_composite', confidence: 0.92, reason: '优先级① 手机对应联系人/复合列，将优先拆出姓名与号码' };
   }
   if (/办公地址|经营地址|注册地址|公司地址|详细地址|所在地区|地址|address/.test(h)) {
     return { target_field: 'address_composite', confidence: 0.88, reason: '检测到地址列，将自动拆分省/市/区县' };
@@ -727,8 +777,8 @@ function guessFieldByRule(header: string, samples: string[]): { target_field: Im
   if (/意向产品|推荐产品|关注产品|产品|intended_products/.test(h)) {
     return { target_field: 'intended_products', confidence: 0.9, reason: '表头匹配意向产品字段' };
   }
-  if (/客户分级|分级|等级|级别|tier/.test(h)) {
-    return { target_field: 'tier', confidence: 0.88, reason: '表头匹配客户分级字段' };
+  if (/意向度|意向等级|意向度等级|客户分级|分级|等级|级别|tier/.test(h)) {
+    return { target_field: 'tier', confidence: 0.88, reason: '表头匹配意向度等级字段' };
   }
   if (/微信|wechat/.test(h)) {
     return { target_field: 'contact_wechat', confidence: 0.9, reason: '表头匹配微信号字段' };
@@ -739,8 +789,14 @@ function guessFieldByRule(header: string, samples: string[]): { target_field: Im
   if (/手机|电话|联系电话|号码|有效手机号|更多电话|phone|mobile|tel/i.test(h)) {
     return { target_field: 'contact_phone', confidence: 0.94, reason: '表头匹配联系电话字段' };
   }
-  if (/联系人|法定代表人|法人|老板|负责人|姓名|contact_name/i.test(h)) {
-    return { target_field: 'contact_name', confidence: 0.88, reason: '表头匹配联系人姓名字段' };
+  if (/(相关联系人|主要联系人|主联系人|业务联系人|客户联系人|财务联系人|开票联系人|对接人|经办人|联络人|联系人|contact_name)/i.test(h) && !/法人|法定代表人/.test(h)) {
+    return { target_field: 'contact_name', confidence: 0.91, reason: '优先级② 相关联系人' };
+  }
+  if (/法定代表人|法人代表|法人|实际控制人|负责人|经营者|老板|总经理|执行董事|董事长/.test(h)) {
+    return { target_field: 'contact_name', confidence: 0.88, reason: '优先级③ 法人/负责人（前两级为空时自动兜底）' };
+  }
+  if (/^(姓名|人名|人员|主要人员|高管|成员|监事|董事)$/i.test(h)) {
+    return { target_field: 'contact_name', confidence: 0.78, reason: '优先级④ 疑似人名列（前三级为空时兜底）' };
   }
   if (/来源|渠道来源|获客渠道|lead_source/.test(h)) {
     return { target_field: 'lead_source', confidence: 0.9, reason: '表头匹配线索来源字段' };
@@ -750,6 +806,15 @@ function guessFieldByRule(header: string, samples: string[]): { target_field: Im
   }
   if (/^(序号|编号|no\.?|id|#)$/i.test(h)) {
     return { target_field: 'ignore', confidence: 0.9, reason: '序号/行号列不在标准模板中，默认忽略' };
+  }
+  if (
+    samples.length > 0 &&
+    !/状态|登记|行业|经营范围|地址|日期|时间|资本|金额|规模|人数|统计|数量|占比|产品|等级|意向|来源|类型|省份|城市|区县|区域|街道|许可证|批准|代码|税号|邮箱|网址|备注|说明/.test(h)
+  ) {
+    const validPersonSamples = samples.filter((s) => Boolean(extractPlausiblePersonName(s, { requireCommonSurname: true })));
+    if (validPersonSamples.length >= 1 && validPersonSamples.length / samples.length >= 0.5) {
+      return { target_field: 'contact_name', confidence: 0.72, reason: '优先级④ 疑似人名列（前三级为空时兜底）' };
+    }
   }
   return {
     target_field: 'ignore',
@@ -965,7 +1030,8 @@ export async function inspectUploadedSpreadsheet(
 - 如果原表某列语义匹配标准模板的某列，映射到对应 target_field；
 - 如果原表某列是包含省市区的复合地址列，映射为 address_composite；
 - 如果原表某列同时包含联系人姓名/岗位/电话，映射为 contact_composite；
-- 如果原表某列不在上述 14 列标准模板内（如序号、经营范围、成立日期、注册资本、许可证号、服务户数等），一律返回 ignore！
+- 联系人优先级规则：系统会按「① 手机号对应联系人 → ② 相关联系人 → ③ 法人/负责人 → ④ 疑似人名 → ⑤ 无则未命名联系人兜底」逐行自动选取；允许将多个候选联系人列（如「相关联系人」「法定代表人」「主要人员」「姓名」）同时映射为 contact_name，系统不会互相覆盖，请在 reason 中标明对应优先级；
+- 如果原表某列不在上述 14 列标准模板内且不是候选联系人/人名列（如序号、经营范围、成立日期、注册资本、许可证号、服务户数、登记状态等），一律返回 ignore！
 reason 请简短（不超过20字），不要输出双引号。`;
 
     const aiResp = await callAiJson<{
@@ -1093,42 +1159,58 @@ export async function reinspectStagedSession(
 }
 
 // =============================================================================
-// 复合字段拆分工具
+// 复合字段拆分工具（基于全国 34 个省级行政区 / 365 市 / 3450 区县）
 // =============================================================================
-const KNOWN_CITY_TO_PROVINCE: Record<string, string> = {
-  泉州市: '福建省',
-  厦门市: '福建省',
-  福州市: '福建省',
-  漳州市: '福建省',
-  莆田市: '福建省',
-  宁德市: '福建省',
-  三明市: '福建省',
-  龙岩市: '福建省',
-  南平市: '福建省',
-  深圳市: '广东省',
-  广州市: '广东省',
-};
+const MUNICIPALITIES = new Set(['北京市', '天津市', '上海市', '重庆市']);
 
-const KNOWN_DISTRICT_TO_CITY: Record<string, { province: string; city: string }> = {
-  丰泽区: { province: '福建省', city: '泉州市' },
-  鲤城区: { province: '福建省', city: '泉州市' },
-  洛江区: { province: '福建省', city: '泉州市' },
-  晋江市: { province: '福建省', city: '泉州市' },
-  石狮市: { province: '福建省', city: '泉州市' },
-  南安市: { province: '福建省', city: '泉州市' },
-  惠安县: { province: '福建省', city: '泉州市' },
-  安溪县: { province: '福建省', city: '泉州市' },
-  永春县: { province: '福建省', city: '泉州市' },
-  德化县: { province: '福建省', city: '泉州市' },
-  思明区: { province: '福建省', city: '厦门市' },
-  湖里区: { province: '福建省', city: '厦门市' },
-  集美区: { province: '福建省', city: '厦门市' },
-  鼓楼区: { province: '福建省', city: '福州市' },
-  台江区: { province: '福建省', city: '福州市' },
-  南山区: { province: '广东省', city: '深圳市' },
-  福田区: { province: '广东省', city: '深圳市' },
-  天河区: { province: '广东省', city: '广州市' },
-};
+const PROVINCE_LIST_SORTED = [...PROVINCE_LIST].sort((a, b) => b.length - a.length);
+
+const PROVINCE_ALIASES: Array<[string, string]> = [
+  ['内蒙古', '内蒙古自治区'],
+  ['黑龙江', '黑龙江省'],
+  ['新疆', '新疆维吾尔自治区'],
+  ['广西', '广西壮族自治区'],
+  ['宁夏', '宁夏回族自治区'],
+  ['西藏', '西藏自治区'],
+  ['香港', '香港特别行政区'],
+  ['澳门', '澳门特别行政区'],
+  ['台湾', '台湾省'],
+  ['北京', '北京市'],
+  ['天津', '天津市'],
+  ['上海', '上海市'],
+  ['重庆', '重庆市'],
+  ['河北', '河北省'],
+  ['山西', '山西省'],
+  ['辽宁', '辽宁省'],
+  ['吉林', '吉林省'],
+  ['江苏', '江苏省'],
+  ['浙江', '浙江省'],
+  ['安徽', '安徽省'],
+  ['福建', '福建省'],
+  ['江西', '江西省'],
+  ['山东', '山东省'],
+  ['河南', '河南省'],
+  ['湖北', '湖北省'],
+  ['湖南', '湖南省'],
+  ['广东', '广东省'],
+  ['海南', '海南省'],
+  ['四川', '四川省'],
+  ['贵州', '贵州省'],
+  ['云南', '云南省'],
+  ['陕西', '陕西省'],
+  ['甘肃', '甘肃省'],
+  ['青海', '青海省'],
+];
+
+const SHORT_CITY_MAP = new Map<string, { city: string; province: string }>();
+for (const [city, prov] of Object.entries(CITY_TO_PROVINCE)) {
+  if (city.endsWith('市') && city.length >= 3) {
+    const short = city.slice(0, -1);
+    if (!SHORT_CITY_MAP.has(short)) {
+      SHORT_CITY_MAP.set(short, { city, province: prov });
+    }
+  }
+}
 
 export function splitCompositeAddress(raw: string): { province: string | null; city: string | null; district: string | null } {
   const s = raw.trim();
@@ -1136,45 +1218,388 @@ export function splitCompositeAddress(raw: string): { province: string | null; c
   let province: string | null = null;
   let city: string | null = null;
   let district: string | null = null;
-  let rest = s;
+  let rest = s.replace(/^中华人民共和国/, '').trim();
 
-  const provMatch = rest.match(/(福建省|广东省|浙江省|江苏省|上海市|北京市|四川省|山东省|河南省|湖北省|湖南省|安徽省|江西省|广西壮族自治区)/);
-  if (provMatch) {
-    province = provMatch[1];
-    rest = rest.replace(provMatch[0], '');
-  }
-
-  const cityMatch = rest.match(/([一-龥]{2,5}市)/);
-  if (cityMatch) {
-    // 区分县级市（如晋江市、石狮市、南安市）与地级市
-    if (KNOWN_DISTRICT_TO_CITY[cityMatch[1]]) {
-      district = cityMatch[1];
-      city = KNOWN_DISTRICT_TO_CITY[cityMatch[1]].city;
-      province = province || KNOWN_DISTRICT_TO_CITY[cityMatch[1]].province;
-    } else {
-      city = cityMatch[1];
-      province = province || KNOWN_CITY_TO_PROVINCE[city] || null;
+  // 1. 省份匹配：优先全称，其次前缀简称（防止误伤企业名）
+  for (const p of PROVINCE_LIST_SORTED) {
+    const idx = rest.indexOf(p);
+    if (idx !== -1) {
+      province = p;
+      rest = rest.slice(0, idx) + rest.slice(idx + p.length);
+      break;
     }
-    rest = rest.replace(cityMatch[0], '');
+  }
+  if (!province) {
+    const trimmed = rest.replace(/^[\s,，/·\-]+/, '');
+    for (const [alias, full] of PROVINCE_ALIASES) {
+      if (trimmed.startsWith(alias)) {
+        const after = trimmed.slice(alias.length);
+        const matchesSubRegion =
+          after === '' ||
+          /^[\s,，/·\-]/.test(after) ||
+          /^[一-龥]{2,}(?:市|自治州|地区|盟|区|县|特别行政区|镇|乡)/.test(after) ||
+          (MUNICIPALITIES.has(full) && /^[一-龥]{2,}/.test(after));
+        if (matchesSubRegion) {
+          province = full;
+          rest = after;
+          break;
+        }
+      }
+    }
   }
 
-  const distMatch = rest.match(/([一-龥]{2,4}(?:区|县|市))/g);
-  if (distMatch) {
-    for (const token of distMatch) {
-      if (token === city) continue;
-      if (KNOWN_DISTRICT_TO_CITY[token]) {
-        district = token;
-        city = city || KNOWN_DISTRICT_TO_CITY[token].city;
-        province = province || KNOWN_DISTRICT_TO_CITY[token].province;
-        break;
+  rest = rest.replace(/^[\s,，/·\-]+/, '');
+
+  // 直辖市直接归入同名市级键
+  if (province && MUNICIPALITIES.has(province)) {
+    city = province;
+    rest = rest.replace(new RegExp(`^(?:${province}|市辖区)`), '');
+  }
+
+  // 2. 地级市 / 自治州 / 地区 / 盟 / 县级市 匹配
+  if (!city) {
+    if (province && REGION_OPTIONS[province]) {
+      const provCities = Object.keys(REGION_OPTIONS[province]).sort((a, b) => b.length - a.length);
+      for (const c of provCities) {
+        if (c === '省直辖县级行政区划' || c === '自治区直辖县级行政区划') continue;
+        const idx = rest.indexOf(c);
+        if (idx !== -1) {
+          city = c;
+          rest = rest.slice(0, idx) + rest.slice(idx + c.length);
+          break;
+        }
       }
-      if (!district && (token.endsWith('区') || token.endsWith('县'))) {
-        district = token;
+      if (!city) {
+        for (const c of provCities) {
+          if (c.endsWith('市') && c.length >= 3) {
+            const short = c.slice(0, -1);
+            if (rest.startsWith(short)) {
+              city = c;
+              rest = rest.slice(short.length);
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (!city) {
+      const cityTokens = rest.match(/[一-龥]{2,12}(?:自治州|地区|盟|市)/g) ?? [];
+      for (const token of cityTokens) {
+        const mappedProv = CITY_TO_PROVINCE[token];
+        if (mappedProv && (!province || mappedProv === province)) {
+          city = token;
+          province = province || mappedProv;
+          const idx = rest.indexOf(token);
+          if (idx !== -1) rest = rest.slice(0, idx) + rest.slice(idx + token.length);
+          break;
+        }
+        const dCands = DISTRICT_CANDIDATES[token];
+        if (dCands && dCands.length > 0) {
+          const matched = province ? dCands.filter((c) => c.province === province) : dCands;
+          if (matched.length === 1) {
+            district = token;
+            city = matched[0].city;
+            province = province || matched[0].province;
+            const idx = rest.indexOf(token);
+            if (idx !== -1) rest = rest.slice(0, idx) + rest.slice(idx + token.length);
+            break;
+          }
+          if (!district && matched.length > 0) {
+            district = token;
+            const idx = rest.indexOf(token);
+            if (idx !== -1) rest = rest.slice(0, idx) + rest.slice(idx + token.length);
+          }
+        }
+      }
+    }
+
+    if (!city && !province) {
+      const head = rest.replace(/^[\s,，/·\-]+/, '');
+      for (const [short, info] of SHORT_CITY_MAP.entries()) {
+        if (head.startsWith(short)) {
+          const after = head.slice(short.length);
+          if (after === '' || /^[\s,，/·\-]/.test(after) || /^[一-龥]{2,}/.test(after)) {
+            city = info.city;
+            province = info.province;
+            rest = after;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // 3. 区县 / 县级市 / 镇街 匹配
+  if (!district) {
+    rest = rest.replace(/^[\s,，/·\-]+/, '');
+    if (province && city && REGION_OPTIONS[province]?.[city]) {
+      const distList = [...REGION_OPTIONS[province][city]].sort((a, b) => b.length - a.length);
+      for (const d of distList) {
+        if (rest.includes(d)) {
+          district = d;
+          break;
+        }
+      }
+      if (!district) {
+        for (const d of distList) {
+          if (d.length >= 3 && (d.endsWith('区') || d.endsWith('县') || d.endsWith('市'))) {
+            const short = d.slice(0, -1);
+            if (rest.startsWith(short) || rest.includes(` ${short}`) || rest === short) {
+              district = d;
+              break;
+            }
+          }
+        }
+      }
+    } else if (province && REGION_OPTIONS[province]) {
+      for (const [c, distList] of Object.entries(REGION_OPTIONS[province])) {
+        const sortedD = [...distList].sort((a, b) => b.length - a.length);
+        const hit = sortedD.find((d) => rest.includes(d));
+        if (hit) {
+          city = c;
+          district = hit;
+          break;
+        }
+      }
+    }
+
+    if (!district) {
+      const distTokens = rest.match(/[一-龥]{2,10}(?:自治县|自治旗|林区|特区|区|县|旗|市|镇|乡)/g) ?? [];
+      for (const token of distTokens) {
+        if (token === city) continue;
+        const cands = DISTRICT_CANDIDATES[token];
+        if (cands && cands.length > 0) {
+          const filtered = cands.filter(
+            (c) => (!province || c.province === province) && (!city || c.city === city),
+          );
+          district = token;
+          if (filtered.length === 1) {
+            city = city || filtered[0].city;
+            province = province || filtered[0].province;
+          }
+          break;
+        }
+        if (!district && (token.endsWith('区') || token.endsWith('县'))) {
+          district = token;
+        }
       }
     }
   }
 
   return { province, city, district };
+}
+
+const COMMON_CHINESE_SURNAMES = new Set(
+  '赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏水窦章云苏潘葛奚范彭郎鲁韦昌马苗凤花方俞任袁柳酆鲍史唐费廉岑薛雷贺倪汤滕殷罗毕郝邬安常乐于时傅皮卞齐康伍余元卜顾孟平黄和穆萧尹姚邵湛汪祁毛禹狄米贝明藏计伏成戴谈宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路娄危江童颜郭梅盛林刁钟徐邱骆高夏蔡田樊胡凌霍虞万支柯昝管卢莫经房裘缪干解应宗丁宣贲邓郁单杭洪包诸左石崔吉钮龚程嵇邢滑裴陆荣翁荀羊於惠甄曲家封芮羿储靳汲邴糜松井段富巫乌焦巴弓牧隗山谷车侯宓蓬全郗班仰秋仲伊宫宁仇栾暴甘钭厉戎祖武符刘景詹束龙叶幸司韶郜黎蓟薄印宿白怀蒲邰从鄂索咸籍赖卓蔺屠蒙池乔阴郁胥能苍双闻莘党翟谭贡劳逄姬申扶堵冉宰郦雍郤璩桑桂濮牛寿通边扈燕冀郏浦尚农温别庄晏柴瞿阎充慕连茹习宦艾鱼容向古易慎戈廖庾终暨居衡步都耿满弘匡国文寇广禄阙东欧殳沃利蔚越夔隆师巩厍聂晁勾敖融冷辛阚那简饶空曾毋沙乜养鞠须丰巢关蒯相查后荆红游竺权逯盖益桓公晋楚闫法汝鄢涂钦归海岳帅缑亢况商牟佘伯赏墨哈谯笪年爱阳佟肖付丘覃'.split(''),
+);
+
+const COMPOUND_CHINESE_SURNAMES = new Set([
+  '欧阳', '司马', '上官', '诸葛', '皇甫', '东方', '南宫', '慕容', '夏侯', '尉迟',
+  '公孙', '长孙', '宇文', '司徒', '令狐', '端木', '百里', '西门', '独孤', '鲜于',
+  '闻人', '钟离', '赫连', '轩辕', '申屠', '淳于', '太叔', '濮阳', '宗政',
+]);
+
+const HONORIFIC_OR_TITLE_RE = /(法定代表人|法人代表|法人|总经理|董事长|执行董事|财务总监|财务主管|财务负责人|财务|老板|会计|开票员|负责人|经理|总监|主管|助理|专员|顾问|老师|先生|女士|小姐|总)$/;
+
+const NON_PERSON_EXACT = new Set([
+  '无', '暂无', '未知', '空', '待补充', '未命名联系人', '个人', '个体', '企业', '公司',
+  '法人', '联系人', '相关联系人', '主要联系人', '负责人', '老板', '财务', '会计',
+  '存续', '在业', '注销', '吊销', '迁出', '迁入', '停业', '清算', '正常', '异常', '开业', '筹建',
+  '一般纳税人', '小规模', '小微', '小微企业', '高意向', '中意向', '低意向', '无意向', '未评估',
+  '持证代账机构', '无证财税代理', '自用企业', '渠道合作', '无效主体', '待挖掘', '已核实', '待跟进',
+  '公海', '私海', '是', '否', '有', '男', '女', '汉族', '中国', '国内', '外资', '合资', '独资',
+  '民营', '国企', '其他', '其它', '微信', '同号', '同微信', '办公', '手机', '电话', '座机', '固话',
+  '总经理', '董事长', '执行董事', '财务总监', '财务主管', '财务负责人', '经理', '总监', '主管', '助理', '专员', '顾问',
+]);
+
+const NON_PERSON_PATTERN = /(有限公司|有限责任公司|股份|集团|企业|公司|事务所|中心|工作室|经营部|个体户|合作社|商行|厂$|店$|研究院|协会|学会|委员会|银行|支行|分行|大学|学院|学校|医院|政府|局$|厅$|处$|科$|街道|社区|村$|镇$|乡$|省$|市$|区$|县$|路\d*|号$|大厦|广场|园区|工业园|开发|科技|信息|贸易|商贸|实业|投资|控股|咨询|财税|代账|记账|代理|服务|管理|文化|传媒|网络|软件|电子|机械|建材|物流|供应链|医疗|教育|餐饮|酒店|建筑|工程|装饰|设计|制造|加工|批发|零售|农业|食品|纺织|服装|鞋业|化工|能源|环保|金融|保险|证券|纳税人|意向|电话|手机|号码|固话|座机|传真|热线|客服|总机|微信|邮箱|网址|地址|备注|说明|状态|正常|异常|存续|在业|注销|吊销|开票|双品|代账版|未命名)/;
+
+const PHONE_LABEL_PREFIX_RE = /^(?:联系电话|有效手机号|更多电话|手机号|电话|手机|固话|座机|传真|客服|总机|联系人|相关联系人|主要联系人|法定代表人|法人|微信|tel|phone|mobile)\s*[:：\-]?\s*/i;
+
+const PRIORITY_1_HEADER_RE = /手机.*(联系人|姓名|对应|归属|人)|电话.*(联系人|姓名|对应|归属|人)|号码.*(联系人|姓名|对应|归属|人)|联系方式.*(联系人|姓名)/i;
+const PRIORITY_2_HEADER_RE = /相关联系人|主要联系人|主联系人|业务联系人|客户联系人|财务联系人|开票联系人|对接人|经办人|联络人|联系人|contact_name/i;
+const PRIORITY_3_HEADER_RE = /法定代表人|法人代表|法人|实际控制人|负责人|经营者|老板|总经理|执行董事|董事长|投资人|股东|财务负责人/;
+const PRIORITY_4_NAME_HEADER_RE = /姓名|人名|人员|主要人员|高管|成员|监事|董事|经理|主管|财务|会计|name/i;
+const NON_NAME_HEADER_RE = /企业|公司|机构|客户|单位|产品|状态|登记|行业|经营范围|地址|日期|时间|资本|金额|规模|人数|税号|代码|网址|邮箱|备注|说明|统计|数量|占比|序号|编号|等级|意向|来源|类型|省份|城市|区县|区域|街道|许可证|批准|电话|手机|传真|微信|company|corp|file|sheet/i;
+
+const EXCLUDED_SCAN_TARGET_FIELDS = new Set<ImportTargetField>([
+  'company_name',
+  'credit_code',
+  'entity_type',
+  'taxpayer_type',
+  'intended_products',
+  'tier',
+  'province',
+  'city',
+  'district',
+  'address_composite',
+  'contact_phone',
+  'contact_wechat',
+  'contact_role',
+  'lead_source',
+  'notes',
+]);
+
+function startsWithChineseSurname(text: string): boolean {
+  if (text.length >= 2 && COMPOUND_CHINESE_SURNAMES.has(text.slice(0, 2))) return true;
+  if (text.length >= 1 && COMMON_CHINESE_SURNAMES.has(text[0])) return true;
+  return false;
+}
+
+function validateSinglePersonCandidate(
+  candidate: string,
+  roleHint: string | null,
+  requireCommonSurname: boolean,
+): { name: string; role: string | null } | null {
+  const clean = candidate.replace(PHONE_LABEL_PREFIX_RE, '').replace(/^[\s:：\-/|,，;；()（）]+|[\s:：\-/|,，;；()（）]+$/g, '').trim();
+  if (!clean || clean.length < 2 || PHONE_PLACEHOLDER_RE.test(clean)) return null;
+  if (NON_PERSON_EXACT.has(clean)) return null;
+  if (/\d/.test(clean)) return null;
+
+  // 姓氏 + 称谓/职务（如 "钱经理"、"孙助理"、"周老板"、"赵财务"、"陈总"、"王会计"）
+  const titleMatch = clean.match(HONORIFIC_OR_TITLE_RE);
+  if (titleMatch) {
+    const prefix = clean.slice(0, clean.length - titleMatch[0].length);
+    if (
+      (prefix.length === 1 && COMMON_CHINESE_SURNAMES.has(prefix)) ||
+      (prefix.length === 2 && COMPOUND_CHINESE_SURNAMES.has(prefix))
+    ) {
+      if (!NON_PERSON_PATTERN.test(clean)) {
+        return { name: clean, role: roleHint };
+      }
+    }
+    // 含完整姓名 + 称谓（例如 "林建国经理"），若前缀为2-3字合法姓名且未命中黑名单
+    if (/^[\u4e00-\u9fa5]{2,3}$/.test(prefix) && !NON_PERSON_EXACT.has(prefix) && !NON_PERSON_PATTERN.test(prefix)) {
+      if (!requireCommonSurname || startsWithChineseSurname(prefix)) {
+        return { name: prefix, role: roleHint || titleMatch[0] };
+      }
+    }
+    // 纯称谓无姓（如 "总经理"、"老板"）直接拒绝
+    return null;
+  }
+
+  if (NON_PERSON_PATTERN.test(clean)) return null;
+
+  // 标准中文姓名（2-4个纯汉字）
+  if (/^[\u4e00-\u9fa5]{2,4}$/.test(clean)) {
+    if (requireCommonSurname && !startsWithChineseSurname(clean)) return null;
+    return { name: clean, role: roleHint };
+  }
+
+  // 非严格模式下兼容英文名（如 Jason / David Lin）
+  if (!requireCommonSurname && /^[A-Za-z]{2,15}(?:\s+[A-Za-z]{1,15})?$/.test(clean)) {
+    if (/^(na|n\/a|null|none|nil|unknown|test|tel|phone|mobile|wechat|fax|email|admin|vip)$/i.test(clean)) {
+      return null;
+    }
+    return { name: clean, role: roleHint };
+  }
+
+  return null;
+}
+
+/**
+ * 从单元格文本中识别合理人名（过滤公司名、状态词、行业/地区词、占位符等）。
+ * 正确区分「林建国(老板)」（括号内为岗位）与「(钱经理)」（剥离手机号后仅剩括号，括号内为人名）。
+ */
+export function extractPlausiblePersonName(
+  rawVal: string | null | undefined,
+  opts?: { requireCommonSurname?: boolean },
+): { name: string; role: string | null } | null {
+  if (!rawVal || !rawVal.trim()) return null;
+  const requireCommonSurname = Boolean(opts?.requireCommonSurname);
+  const segments = rawVal
+    .split(/[、,，;；/|\r\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const seg of segments) {
+    let rest = seg.replace(PHONE_EMBEDDED_RE, ' ').replace(PHONE_LABEL_PREFIX_RE, '').trim();
+    if (!rest || PHONE_PLACEHOLDER_RE.test(rest)) continue;
+
+    let role: string | null = null;
+    const parenMatch = rest.match(/[（(]([^）)]+)[）)]/);
+    if (parenMatch) {
+      const inside = parenMatch[1].trim();
+      const outside = rest.replace(parenMatch[0], ' ').replace(/^[\s:：\-/|,，;；]+|[\s:：\-/|,，;；]+$/g, '').trim();
+      if (outside) {
+        role = inside;
+        rest = outside;
+      } else {
+        // 剥离号码后只剩括号内容（如 "13859001111(钱经理)" -> "(钱经理)"），括号内即联系人姓名
+        rest = inside;
+      }
+    }
+
+    // 处理空格分隔的「姓名 岗位」形式（如 "林建国 财务总监"）
+    const spaceParts = rest.split(/\s+/).filter(Boolean);
+    if (spaceParts.length >= 2) {
+      const last = spaceParts[spaceParts.length - 1];
+      if (NON_PERSON_EXACT.has(last) && HONORIFIC_OR_TITLE_RE.test(last)) {
+        role = role || last;
+        rest = spaceParts.slice(0, -1).join(' ');
+      }
+    }
+
+    const hit = validateSinglePersonCandidate(rest, role, requireCommonSurname);
+    if (hit) return hit;
+
+    // 多词空格拆分兜底（例如 "备注 钱经理"）
+    if (spaceParts.length >= 2) {
+      for (const part of spaceParts) {
+        const partHit = validateSinglePersonCandidate(part, role, requireCommonSurname);
+        if (partHit) return partHit;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * 从 contact_phone / contact_composite 原始单元格中提取与手机号成对出现的联系人姓名（优先级①）。
+ */
+export function extractPhonePairedContact(
+  cells: string[],
+  primaryPhone: string | null,
+): { name: string; role: string | null } | null {
+  const normPrimary = primaryPhone ? primaryPhone.replace(/\D/g, '') : null;
+
+  const segmentsWithPhone: Array<{ seg: string; matchesPrimary: boolean }> = [];
+  for (const cell of cells) {
+    if (!cell || !cell.trim()) continue;
+    const parts = cell.split(/[;；,，、\r\n|]+/).map((p) => p.trim()).filter(Boolean);
+    for (const part of parts) {
+      const found = part.match(PHONE_EMBEDDED_RE);
+      if (!found || found.length === 0) continue;
+      const matchesPrimary = Boolean(
+        normPrimary && found.some((p) => p.replace(/\D/g, '') === normPrimary),
+      );
+      segmentsWithPhone.push({ seg: part, matchesPrimary });
+    }
+  }
+
+  // 优先检查主手机号所在片段
+  const ordered = [
+    ...segmentsWithPhone.filter((x) => x.matchesPrimary),
+    ...segmentsWithPhone.filter((x) => !x.matchesPrimary),
+  ];
+  for (const item of ordered) {
+    const cleaned = item.seg.replace(PHONE_EMBEDDED_RE, ' ').trim();
+    const hit = extractPlausiblePersonName(cleaned, { requireCommonSurname: false });
+    if (hit) return hit;
+  }
+
+  // 兜底：整格只出现 1 个姓名 + 多个号码（如 "林建国(老板) 13859798801; 13900000000"）
+  for (const cell of cells) {
+    if (!cell || !PHONE_EMBEDDED_RE.test(cell)) continue;
+    PHONE_EMBEDDED_RE.lastIndex = 0;
+    const cleaned = cell.replace(PHONE_EMBEDDED_RE, ' ').trim();
+    PHONE_EMBEDDED_RE.lastIndex = 0;
+    const hit = extractPlausiblePersonName(cleaned, { requireCommonSurname: false });
+    if (hit) return hit;
+  }
+
+  return null;
 }
 
 export function splitCompositeContact(raw: string): {
@@ -1185,26 +1610,125 @@ export function splitCompositeContact(raw: string): {
 } {
   const s = raw.trim();
   if (!s) return { name: null, role: null, phone: null, additional_phones: [] };
-  const phoneRegex = /(?:1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}|0\d{2,3}-?\d{7,8}(?:-\d{1,5})?|[48]00-?\d{3}-?\d{4})/g;
-  const matchedPhones = s.match(phoneRegex) ?? [];
+  const matchedPhones = s.match(PHONE_EMBEDDED_RE) ?? [];
   const parsedPhones = parseMultiPhones(matchedPhones.join(';'));
-  let rest = matchedPhones.length > 0 ? s.replace(phoneRegex, ' ') : s;
+  const paired = extractPhonePairedContact([s], parsedPhones.primary);
+  if (paired) {
+    return {
+      name: paired.name,
+      role: paired.role,
+      phone: parsedPhones.primary,
+      additional_phones: parsedPhones.additional,
+    };
+  }
+  const rest = matchedPhones.length > 0 ? s.replace(PHONE_EMBEDDED_RE, ' ') : s;
+  const fallback = extractPlausiblePersonName(rest, { requireCommonSurname: false });
+  return {
+    name: fallback?.name ?? null,
+    role: fallback?.role ?? null,
+    phone: parsedPhones.primary,
+    additional_phones: parsedPhones.additional,
+  };
+}
 
-  let role: string | null = null;
-  const parenMatch = rest.match(/[（(]([^）)]+)[）)]/);
-  if (parenMatch) {
-    role = parenMatch[1].trim();
-    rest = rest.replace(parenMatch[0], ' ');
-  } else {
-    const roleMatch = rest.match(/(法定代表人|法人|总经理|老板|财务总监|财务主管|财务负责人|会计|开票员|负责人|经理|总监)/);
-    if (roleMatch) {
-      role = roleMatch[1];
-      rest = rest.replace(roleMatch[0], ' ');
-    }
+/**
+ * 严格按 5 级优先级逐行解析联系人：
+ * ① phone_paired: 手机号对应的联系人（电话/复合列内与号码成对的姓名，或表头明确的手机对应联系人列）
+ * ② related_contact: 相关联系人（联系人/主要联系人/业务联系人/对接人等）
+ * ③ legal_rep: 法人/负责人（法定代表人/法人/实际控制人/老板/总经理等）
+ * ④ inferred_name: 有可能是人名的列/值（主要人员/姓名/高管或未映射列中的常见中文人名）
+ * ⑤ fallback_unnamed: 均未命中时预览留空，若有手机号则标注 fallback_unnamed，落库兜底为「未命名联系人」
+ */
+export function resolveContactByPriority(input: {
+  raw: Record<string, string>;
+  mappings: Array<{ source_header: string; target_field: ImportTargetField; extra_label?: string }>;
+  contactPhoneCells: string[];
+  contactCompositeCells: string[];
+  primaryPhone: string | null;
+}): {
+  name: string | null;
+  role: string | null;
+  source: ContactMatchSource | null;
+} {
+  const { raw, mappings, contactPhoneCells, contactCompositeCells, primaryPhone } = input;
+  const mappingByHeader = new Map<string, ImportTargetField>();
+  for (const m of mappings) {
+    mappingByHeader.set(m.source_header, m.target_field);
+  }
+  const allHeaders = Object.keys(raw);
+  const canScanFallbackHeader = (h: string): boolean => {
+    const tf = mappingByHeader.get(h);
+    if (tf && EXCLUDED_SCAN_TARGET_FIELDS.has(tf)) return false;
+    return true;
+  };
+  const sortContactMappedFirst = (headers: string[]): string[] => [
+    ...headers.filter((h) => mappingByHeader.get(h) === 'contact_name'),
+    ...headers.filter((h) => mappingByHeader.get(h) !== 'contact_name'),
+  ];
+
+  // ① 手机号对应的联系人
+  const paired = extractPhonePairedContact([...contactPhoneCells, ...contactCompositeCells], primaryPhone);
+  if (paired) {
+    return { name: paired.name, role: paired.role, source: 'phone_paired' };
+  }
+  const tier1Headers = sortContactMappedFirst(
+    allHeaders.filter((h) => PRIORITY_1_HEADER_RE.test(h) && canScanFallbackHeader(h)),
+  );
+  for (const h of tier1Headers) {
+    const hit = extractPlausiblePersonName(raw[h], { requireCommonSurname: false });
+    if (hit) return { name: hit.name, role: hit.role, source: 'phone_paired' };
   }
 
-  const name = rest.replace(/[/,，;；|\-:：\s]+/g, ' ').trim().split(' ')[0] || null;
-  return { name, role, phone: parsedPhones.primary, additional_phones: parsedPhones.additional };
+  // ② 相关联系人（不含法人）
+  const tier2Headers = sortContactMappedFirst(
+    allHeaders.filter((h) => PRIORITY_2_HEADER_RE.test(h) && !/法人|法定代表人/.test(h) && canScanFallbackHeader(h)),
+  );
+  for (const h of tier2Headers) {
+    const hit = extractPlausiblePersonName(raw[h], { requireCommonSurname: false });
+    if (hit) return { name: hit.name, role: hit.role, source: 'related_contact' };
+  }
+
+  // ③ 法人 / 负责人
+  const tier3Headers = sortContactMappedFirst(
+    allHeaders.filter((h) => PRIORITY_3_HEADER_RE.test(h) && canScanFallbackHeader(h)),
+  );
+  for (const h of tier3Headers) {
+    const hit = extractPlausiblePersonName(raw[h], { requireCommonSurname: false });
+    if (hit) return { name: hit.name, role: hit.role, source: 'legal_rep' };
+  }
+
+  // ④ 有可能是人名的列/值
+  const usedTier123 = new Set([...tier1Headers, ...tier2Headers, ...tier3Headers]);
+  // 4a. 已明确映射为 contact_name 或表头暗示人名的列
+  const tier4aHeaders = sortContactMappedFirst(
+    allHeaders.filter(
+      (h) =>
+        !usedTier123.has(h) &&
+        canScanFallbackHeader(h) &&
+        (mappingByHeader.get(h) === 'contact_name' ||
+          (PRIORITY_4_NAME_HEADER_RE.test(h) && !NON_NAME_HEADER_RE.test(h))),
+    ),
+  );
+  for (const h of tier4aHeaders) {
+    const hit = extractPlausiblePersonName(raw[h], { requireCommonSurname: false });
+    if (hit) return { name: hit.name, role: hit.role, source: 'inferred_name' };
+  }
+  // 4b. 其他未映射/扩展列（排除明确非人名元数据表头，且要求常见中文姓氏）
+  const usedTier4a = new Set([...usedTier123, ...tier4aHeaders]);
+  const tier4bHeaders = allHeaders.filter(
+    (h) => !usedTier4a.has(h) && canScanFallbackHeader(h) && !NON_NAME_HEADER_RE.test(h),
+  );
+  for (const h of tier4bHeaders) {
+    const hit = extractPlausiblePersonName(raw[h], { requireCommonSurname: true });
+    if (hit) return { name: hit.name, role: hit.role, source: 'inferred_name' };
+  }
+
+  // ⑤ 兜底
+  return {
+    name: null,
+    role: null,
+    source: primaryPhone ? 'fallback_unnamed' : null,
+  };
 }
 
 function classifyByRule(raw: {
@@ -1231,22 +1755,29 @@ function classifyByRule(raw: {
   let products: string[] = [];
   if (raw.intended_products) {
     products = raw.intended_products.split(/[,，、;/]/).map((s) => s.trim()).filter(Boolean);
-  } else if (/双品|开票.*代账|代账.*开票/.test(text)) {
-    products = ['代账+AI开票双品'];
-  } else if (/开票|发票|税控/.test(text)) {
-    products = ['AI开票独立版'];
-  } else if (entityType === '持证代账机构') {
-    products = ['乐智蜂代账版'];
   } else {
-    products = ['待挖掘'];
+    if (/账查查|查账通|风险检测|合规检测/.test(text)) products.push('账查查');
+    if (/小程序|智蜂小程序/.test(text)) products.push('智蜂小程序');
+    if (/开票|发票|税控/.test(text)) products.push('AI开票');
+    if (/AI\s*版|自动做账|自动报税|智能化/.test(text)) products.push('乐智蜂AI版');
+    if (/管理系统|机构管理/.test(text)) products.push('代账机构管理系统');
+    if (entityType === '持证代账机构' && !products.includes('乐智蜂基础版')) {
+      products.unshift('乐智蜂基础版');
+    }
+    if (products.length === 0) {
+      products = ['待挖掘'];
+    }
   }
 
   let tier: CustomerTier = 'B';
-  if (raw.tier === 'A' || raw.tier === 'B' || raw.tier === 'C') {
-    tier = raw.tier;
-  } else if (entityType === '持证代账机构' || /百户|重点|头部|双品|渠道|1[0-9]{2}户|2[0-9]{2}户/.test(text)) {
+  const parsedTier = parseTierValue(raw.tier);
+  if (parsedTier) {
+    tier = parsedTier;
+  } else if (/急需|约演示|要报价|高意向|强意向|马上签约|尽快对接/.test(text)) {
     tier = 'A';
-  } else if (entityType === '无证财税代理' || /小规模|长尾/.test(text)) {
+  } else if (/暂不需要|明确拒绝|无意向|拒绝|停业|注销/.test(text)) {
+    tier = 'D';
+  } else if (/观望|以后再说|低意向|预算不足|暂缓/.test(text)) {
     tier = 'C';
   }
 
@@ -1296,7 +1827,7 @@ function buildFieldDiffs(
   push('city', '城市', existing.city, incoming.city);
   push('district', '区县', existing.district, incoming.district);
   push('intended_products', '意向产品', existing.intended_products.join('/'), incoming.intended_products.join('/'));
-  push('tier', '客户分级', existing.tier, incoming.tier);
+  push('tier', '意向度等级', existing.tier ? TIER_LABELS[existing.tier] : null, incoming.tier ? TIER_LABELS[incoming.tier] : null);
   push('contact_name', '联系人姓名', existingContact?.name, incoming.contact_name);
   push('contact_phone', '联系人手机号', existingContact?.phone, incoming.contact_phone);
 
@@ -1336,11 +1867,11 @@ export async function transformAndCompareSession(
       let city = '';
       let district = '';
       let address_composite = '';
-      let contact_name = '';
       let contact_role = '';
       let contact_phone_raw = '';
       let contact_wechat = '';
-      let contact_composite = '';
+      const contactPhoneCells: string[] = [];
+      const contactCompositeCells: string[] = [];
       let lead_source = '';
       let notes = '';
       const extra_fields: Record<string, string> = {};
@@ -1365,7 +1896,7 @@ export async function transformAndCompareSession(
             intended_products = val;
             break;
           case 'tier':
-            tier = val.toUpperCase().replace(/[^ABC]/g, '');
+            tier = parseTierValue(val) ?? '';
             break;
           case 'province':
             province = val;
@@ -1380,21 +1911,29 @@ export async function transformAndCompareSession(
             address_composite = val;
             break;
           case 'contact_name':
-            contact_name = val;
+            // 不再后列覆盖前列，统一由 resolveContactByPriority 按 5 级优先级逐行解析
             break;
           case 'contact_role':
             contact_role = val;
             break;
           case 'contact_phone':
             // 多列均映射到手机号（如「联系电话」+「更多电话」）时合并，防止后列覆盖前列丢号
+            contactPhoneCells.push(val);
             contact_phone_raw = contact_phone_raw ? `${contact_phone_raw};${val}` : val;
             break;
           case 'contact_wechat':
             contact_wechat = val;
             break;
-          case 'contact_composite':
-            contact_composite = val;
+          case 'contact_composite': {
+            // 支持多列复合联系人/电话列，不互相覆盖
+            contactCompositeCells.push(val);
+            const parsedCtPhones = parseMultiPhones(val);
+            const ctPhonesStr = parsedCtPhones.all.join(';');
+            if (ctPhonesStr) {
+              contact_phone_raw = contact_phone_raw ? `${contact_phone_raw};${ctPhonesStr}` : ctPhonesStr;
+            }
             break;
+          }
           case 'lead_source':
             lead_source = val;
             break;
@@ -1421,20 +1960,22 @@ export async function transformAndCompareSession(
         }
       }
 
-      if (contact_composite) {
-        const parsedCt = splitCompositeContact(contact_composite);
-        contact_name = contact_name || parsedCt.name || '';
-        contact_role = contact_role || parsedCt.role || '';
-        const ctPhones = [parsedCt.phone, ...parsedCt.additional_phones].filter(Boolean).join(';');
-        if (ctPhones) {
-          contact_phone_raw = contact_phone_raw ? `${contact_phone_raw};${ctPhones}` : ctPhones;
-        }
-      }
-
       const credit_code = normalizeCreditCode(credit_code_raw);
       const parsedPhones = parseMultiPhones(contact_phone_raw);
       const contact_phone = parsedPhones.primary;
       const additional_phones = parsedPhones.additional;
+
+      const resolvedContact = resolveContactByPriority({
+        raw,
+        mappings: input.mappings,
+        contactPhoneCells,
+        contactCompositeCells,
+        primaryPhone: contact_phone,
+      });
+      const contact_name = resolvedContact.name;
+      contact_role = contact_role || resolvedContact.role || '';
+      const contact_match_source = resolvedContact.source;
+
       const warnings: string[] = [];
       if (!credit_code) {
         warnings.push('缺少统一社会信用代码（建议补全便于精确去重）');
@@ -1461,6 +2002,7 @@ export async function transformAndCompareSession(
         district: district || null,
         contact_name: contact_name || null,
         contact_role: contact_role || null,
+        contact_match_source,
         contact_phone,
         additional_phones,
         lead_source: lead_source || input.lead_source_default?.trim() || '',
@@ -1507,8 +2049,8 @@ export async function transformAndCompareSession(
           confidence_score?: number;
         }>;
       }>(
-        `你是乐智蜂CRM客户分类打标助手。请根据企业名称、地区、备注和扩展列信息，输出严格 JSON：
-{"results":[{"row_index":1,"entity_type":"持证代账机构|无证财税代理|自用企业|渠道合作|无效主体","intended_products":["乐智蜂代账版"|"AI开票独立版"|"代账+AI开票双品"|"待挖掘"],"tier":"A"|"B"|"C","ai_tags":["简短标签"],"ai_reason":"一句简短判断依据","confidence_score":0.0到1.0}]}`,
+        `你是乐智蜂CRM客户分类打标助手。请根据企业名称、地区、备注和扩展列信息，输出严格 JSON（tier 表示客户意向度：A=高意向、B=中意向、C=低意向、D=无意向）：
+{"results":[{"row_index":1,"entity_type":"持证代账机构|无证财税代理|自用企业|渠道合作|无效主体","intended_products":["乐智蜂基础版"|"乐智蜂AI版"|"智蜂小程序"|"账查查"|"AI开票"|"代账机构管理系统"|"待挖掘"],"tier":"A"|"B"|"C"|"D","ai_tags":["简短标签"],"ai_reason":"一句简短判断依据","confidence_score":0.0到1.0}]}`,
         JSON.stringify(chunk),
         { timeoutMs: 25000, retries: 1 },
       );
@@ -1580,13 +2122,10 @@ export async function transformAndCompareSession(
         ? (aiHit?.intended_products?.length ? aiHit.intended_products : (rule?.intended_products ?? []))
         : [];
     const tier: CustomerTier | null =
-      r.tier === 'A' || r.tier === 'B' || r.tier === 'C'
-        ? r.tier
-        : shouldClassify
-          ? (aiHit?.tier === 'A' || aiHit?.tier === 'B' || aiHit?.tier === 'C'
-              ? aiHit.tier
-              : (rule?.tier ?? null))
-          : null;
+      parseTierValue(r.tier) ??
+      (shouldClassify
+        ? (parseTierValue(aiHit?.tier) ?? (rule?.tier ?? null))
+        : null);
     const ai_tags: string[] = shouldClassify
       ? (aiHit?.ai_tags?.length ? aiHit.ai_tags : (rule?.ai_tags ?? []))
       : [];
@@ -1650,6 +2189,7 @@ export async function transformAndCompareSession(
       district: r.district,
       contact_name: r.contact_name,
       contact_role: r.contact_role,
+      contact_match_source: r.contact_match_source,
       contact_phone: r.contact_phone,
       additional_phones: r.additional_phones,
       lead_source,

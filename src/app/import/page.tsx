@@ -26,11 +26,14 @@ import {
 import { useAuth } from '@/components/AppShell';
 import { formatDateTime } from '@/lib/mask';
 import {
+  CONTACT_MATCH_SOURCE_LABELS,
+  formatTierLabel,
   IMPORT_TARGET_FIELD_LABELS,
   type AiProviderConfigView,
   type AiProviderType,
   type AiTestResult,
   type ColumnMappingItem,
+  type ContactMatchSource,
   type CustomerPool,
   type ImportBatchRecord,
   type ImportInspectResponse,
@@ -51,6 +54,14 @@ const AI_ENGINE_LABELS: Record<string, string> = {
   rule_fallback: '规则引擎',
 };
 
+const CONTACT_SOURCE_BADGE_CLS: Record<ContactMatchSource, string> = {
+  phone_paired: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  related_contact: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  legal_rep: 'bg-amber-50 text-amber-700 border-amber-200',
+  inferred_name: 'bg-violet-50 text-violet-700 border-violet-200',
+  fallback_unnamed: 'bg-slate-100 text-slate-500 border-slate-200',
+};
+
 const TARGET_FIELD_OPTIONS = Object.entries(IMPORT_TARGET_FIELD_LABELS) as Array<[ImportTargetField, string]>;
 
 export default function ImportPage() {
@@ -61,6 +72,7 @@ export default function ImportPage() {
   const [step, setStep] = useState<WizardStep>(1);
   const [pools, setPools] = useState<CustomerPool[]>([]);
   const [uploadablePoolIds, setUploadablePoolIds] = useState<string[]>([]);
+  const [poolsLoaded, setPoolsLoaded] = useState(false);
   const [batches, setBatches] = useState<ImportBatchRecord[]>([]);
   const [templates, setTemplates] = useState<ImportMappingTemplate[]>([]);
   const [aiConfig, setAiConfig] = useState<AiProviderConfigView | null>(null);
@@ -134,10 +146,16 @@ export default function ImportPage() {
         const allowedIds = json?.uploadable_pool_ids ?? list.map((p) => p.id);
         setPools(list);
         setUploadablePoolIds(allowedIds);
+        setPoolsLoaded(true);
         const firstUploadable = list.find((p) => allowedIds.includes(p.id));
         if (firstUploadable) {
           setTargetPoolId((prev) => (prev && allowedIds.includes(prev) ? prev : firstUploadable.id));
+        } else {
+          setTargetPoolId('');
         }
+      })
+      .catch(() => {
+        setPoolsLoaded(true);
       });
     fetch('/api/import/batches', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
@@ -174,7 +192,7 @@ export default function ImportPage() {
 
   const liveCoverage = useMemo(() => {
     const stdHeaders = inspectData?.standard_template_headers ?? [
-      '企业名称', '统一社会信用代码', '主体类型', '纳税人类型', '意向产品', '客户分级',
+      '企业名称', '统一社会信用代码', '主体类型', '纳税人类型', '意向产品', '意向度等级',
       '省份', '城市', '区县', '联系人', '岗位', '手机号', '来源', '备注',
     ];
     const mapToCols: Partial<Record<ImportTargetField, string[]>> = {
@@ -183,7 +201,7 @@ export default function ImportPage() {
       entity_type: ['主体类型'],
       taxpayer_type: ['纳税人类型'],
       intended_products: ['意向产品'],
-      tier: ['客户分级'],
+      tier: ['意向度等级'],
       province: ['省份'],
       city: ['城市'],
       district: ['区县'],
@@ -521,7 +539,7 @@ export default function ImportPage() {
             <h1 className="text-xl font-bold text-slate-900">AI 智能导表入池中心</h1>
             {aiConfig && (
               <span
-                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium border ${
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[13px] font-medium border ${
                   aiConfig.enabled && (aiConfig.has_api_key || aiConfig.provider_type === 'custom_http')
                     ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                     : 'bg-amber-50 text-amber-700 border-amber-200'
@@ -566,6 +584,19 @@ export default function ImportPage() {
         </div>
       </div>
 
+      {/* 销售主管未绑定团队专属池提醒 */}
+      {user?.role === 'sales_manager' && poolsLoaded && uploadablePools.length === 0 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <div className="font-semibold">当前销售主管账号尚未绑定任何销售团队（暂无可用团队专属客户池）</div>
+            <div className="text-amber-800/90">
+              销售主管仅可将表格导入至本团队专属客户池。请联系老板/系统管理员前往「公海规则与调度台 → 团队成员与权限」将你的账号绑定至对应销售团队后，再刷新本页导入。
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 四步向导进度条 */}
       <div className="bg-white rounded-xl border border-slate-200 px-5 py-3.5">
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
@@ -589,7 +620,7 @@ export default function ImportPage() {
                 }`}
               >
                 <span
-                  className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
+                  className={`w-6 h-6 rounded-full flex items-center justify-center text-[12px] font-bold shrink-0 ${
                     active
                       ? 'bg-indigo-600 text-white'
                       : done
@@ -700,7 +731,7 @@ export default function ImportPage() {
               </button>
             </div>
             {inspectData.auto_selected_sheet && (
-              <div className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5 flex items-center gap-1.5">
+              <div className="text-[13px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5 flex items-center gap-1.5">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                 <span>
                   已自动跳过汇总/概览页，定位到客户数据工作表：<strong>{inspectData.selected_sheet}</strong>（可在下方随时切换其他工作表）
@@ -711,7 +742,7 @@ export default function ImportPage() {
             {/* 多工作表 Sheet 切换栏 + 表头行微调 */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               {inspectData.sheet_names.length > 1 ? (
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
                   <span className="text-slate-500 font-medium mr-0.5">工作表：</span>
                   {(inspectData.sheet_summaries?.length
                     ? inspectData.sheet_summaries
@@ -738,7 +769,7 @@ export default function ImportPage() {
                         )}
                         <span>{sh.name}</span>
                         {sh.row_count > 0 && (
-                          <span className={`text-[10px] ${active ? 'text-indigo-200' : 'text-slate-400'}`}>
+                          <span className={`text-[12px] ${active ? 'text-indigo-200' : 'text-slate-400'}`}>
                             ({sh.row_count}行)
                           </span>
                         )}
@@ -748,16 +779,16 @@ export default function ImportPage() {
                   {reinspecting && <Loader2 className="w-3.5 h-3.5 text-indigo-600 animate-spin ml-1" />}
                 </div>
               ) : (
-                <div className="text-[11px] text-slate-500">工作表：{inspectData.selected_sheet}</div>
+                <div className="text-[13px] text-slate-500">工作表：{inspectData.selected_sheet}</div>
               )}
 
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 shrink-0">
+              <label className="inline-flex items-center gap-1.5 text-[13px] text-slate-500 shrink-0">
                 <span>表头所在行：</span>
                 <select
                   disabled={reinspecting}
                   value={inspectData.detected_header_row}
                   onChange={(e) => handleReinspect({ header_row_index: Number(e.target.value) })}
-                  className="px-2 py-1 rounded border border-slate-200 bg-white text-slate-700 text-[11px]"
+                  className="px-2 py-1 rounded border border-slate-200 bg-white text-slate-700 text-[13px]"
                 >
                   {Array.from({ length: 10 }, (_, idx) => (
                     <option key={idx} value={idx}>第 {idx + 1} 行</option>
@@ -767,7 +798,7 @@ export default function ImportPage() {
             </div>
 
             {inspectData.ai_notice && (
-              <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
+              <div className="text-[13px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
                 {inspectData.ai_notice}
               </div>
             )}
@@ -778,7 +809,7 @@ export default function ImportPage() {
             )}
 
             {/* 标准模板 14 列覆盖总览 */}
-            <div className="pt-2 space-y-1.5 text-[11px]">
+            <div className="pt-2 space-y-1.5 text-[13px]">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-emerald-700 font-semibold shrink-0">✓ 模板将填入 ({liveCoverage.matched.length})：</span>
                 {liveCoverage.matched.length === 0 ? (
@@ -802,6 +833,10 @@ export default function ImportPage() {
                     </span>
                   ))
                 )}
+              </div>
+              <div className="px-2.5 py-1.5 rounded-lg bg-indigo-50/70 border border-indigo-100 text-indigo-800 leading-relaxed">
+                <span className="font-semibold">联系人优先级规则：</span>
+                ① 手机号对应联系人 → ② 相关联系人 → ③ 法人/负责人 → ④ 疑似人名 → ⑤ 无则入池兜底为「未命名联系人」（可同时将多个候选列映射为「联系人」，系统按优先级逐行提取，不会后列覆盖前列）
               </div>
             </div>
           </div>
@@ -829,7 +864,7 @@ export default function ImportPage() {
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap">
                       <span
-                        className={`px-1.5 py-0.5 rounded font-mono text-[11px] ${
+                        className={`px-1.5 py-0.5 rounded font-mono text-[13px] ${
                           m.confidence >= 0.85
                             ? 'bg-emerald-50 text-emerald-700'
                             : m.confidence >= 0.7
@@ -882,7 +917,7 @@ export default function ImportPage() {
                         <span className="text-slate-300">-</span>
                       )}
                     </td>
-                    <td className="px-4 py-2.5 text-slate-500 text-[11px]">{m.reason}</td>
+                    <td className="px-4 py-2.5 text-slate-500 text-[13px]">{m.reason}</td>
                   </tr>
                 ))}
               </tbody>
@@ -953,7 +988,7 @@ export default function ImportPage() {
                   <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
                   已生成标准 14 列模板文件：<span className="font-mono">{transformMeta.template_file.file_name}</span>
                 </div>
-                <div className="text-[11px] text-emerald-800/80">
+                <div className="text-[13px] text-emerald-800/80">
                   已填入 {transformMeta.template_file.matched_columns.length} 列（{transformMeta.template_file.matched_columns.join('、')}）· 其余 {transformMeta.template_file.empty_columns.length} 列已严格放空；点击右侧「使用标准模板文件导入客户池」将解析并归档此模板文件入池。
                 </div>
               </div>
@@ -1030,21 +1065,34 @@ export default function ImportPage() {
                 <select
                   value={targetPoolId}
                   onChange={(e) => setTargetPoolId(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white"
+                  disabled={user?.role === 'sales_manager' && uploadablePools.length === 0}
+                  className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white disabled:bg-amber-50 disabled:border-amber-300 disabled:text-amber-800"
                 >
-                  {(uploadablePools.length > 0 ? uploadablePools : pools).map((p) => (
-                    <option key={p.id} value={p.id}>
-                      目标分池：{p.team_id ? `[团队池] ${p.name}` : `[公司池] ${p.name}`}
-                    </option>
-                  ))}
+                  {user?.role === 'sales_manager' ? (
+                    uploadablePools.length > 0 ? (
+                      uploadablePools.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          目标分池：[团队池] {p.name}
+                        </option>
+                      ))
+                    ) : (
+                      <option value="">暂无可用团队专属池（请先绑定团队）</option>
+                    )
+                  ) : (
+                    (uploadablePools.length > 0 ? uploadablePools : pools).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        目标分池：{p.team_id ? `[团队池] ${p.name}` : `[公司池] ${p.name}`}
+                      </option>
+                    ))
+                  )}
                 </select>
                 {user?.role === 'sales_manager' && (
-                  <span className="text-[11px] text-violet-700 bg-violet-50 border border-violet-200 rounded px-2 py-1">
+                  <span className="text-[13px] text-violet-700 bg-violet-50 border border-violet-200 rounded px-2 py-1">
                     主管仅可上传至本团队专属池，禁止上传公司池
                   </span>
                 )}
                 <button
-                  disabled={committing || rows.length === 0}
+                  disabled={committing || rows.length === 0 || !targetPoolId || !uploadablePoolIds.includes(targetPoolId)}
                   onClick={handleCommit}
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 disabled:opacity-50"
                 >
@@ -1096,7 +1144,7 @@ export default function ImportPage() {
                               value={r.credit_code ?? ''}
                               onChange={(e) => updateRowField(r.row_index, 'credit_code', e.target.value || null)}
                               placeholder="统一社会信用代码"
-                              className="w-full px-2 py-1 rounded border border-slate-100 font-mono text-[11px] text-slate-600"
+                              className="w-full px-2 py-1 rounded border border-slate-100 font-mono text-[13px] text-slate-600"
                             />
                           </td>
                           <td className="px-3 py-2.5 align-top space-y-1 min-w-[170px]">
@@ -1106,20 +1154,42 @@ export default function ImportPage() {
                             <div className="flex gap-1">
                               <input
                                 value={r.contact_name ?? ''}
-                                onChange={(e) => updateRowField(r.row_index, 'contact_name', e.target.value || null)}
-                                placeholder="联系人"
-                                className="w-16 px-1.5 py-0.5 rounded border border-slate-100 text-[11px]"
+                                onChange={(e) =>
+                                  setRows((prev) =>
+                                    prev.map((row) =>
+                                      row.row_index === r.row_index
+                                        ? { ...row, contact_name: e.target.value || null, contact_match_source: null }
+                                        : row,
+                                    ),
+                                  )
+                                }
+                                placeholder={!r.contact_name && r.contact_phone ? '未命名联系人' : '联系人'}
+                                className="w-20 px-1.5 py-0.5 rounded border border-slate-100 text-[13px]"
                               />
                               <input
                                 value={r.contact_phone ?? ''}
                                 onChange={(e) => updateRowField(r.row_index, 'contact_phone', e.target.value || null)}
                                 placeholder="主手机号"
-                                className="w-28 px-1.5 py-0.5 rounded border border-slate-100 font-mono text-[11px]"
+                                className="w-28 px-1.5 py-0.5 rounded border border-slate-100 font-mono text-[13px]"
                               />
                             </div>
+                            {r.contact_match_source && (
+                              <div>
+                                <span
+                                  className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[12px] font-medium ${CONTACT_SOURCE_BADGE_CLS[r.contact_match_source]}`}
+                                  title={
+                                    r.contact_match_source === 'fallback_unnamed'
+                                      ? '前 4 级均未匹配到有效人名，提交入池时将自动兜底为「未命名联系人」'
+                                      : `联系人按 5 级优先级命中：${CONTACT_MATCH_SOURCE_LABELS[r.contact_match_source]}`
+                                  }
+                                >
+                                  {CONTACT_MATCH_SOURCE_LABELS[r.contact_match_source]}
+                                </span>
+                              </div>
+                            )}
                             {r.additional_phones && r.additional_phones.length > 0 && (
                               <div
-                                className="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 inline-flex items-center gap-1"
+                                className="text-[12px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 inline-flex items-center gap-1"
                                 title={`备用号码（入池将自动作为备用联系人保存）：${r.additional_phones.join('、')}`}
                               >
                                 +{r.additional_phones.length} 个备用号：{r.additional_phones.slice(0, 2).join('; ')}
@@ -1130,41 +1200,51 @@ export default function ImportPage() {
                           <td className="px-3 py-2.5 align-top space-y-1 min-w-[180px]">
                             <div className="flex flex-wrap items-center gap-1">
                               {r.entity_type ? (
-                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[11px]">
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[13px]">
                                   {r.entity_type}
                                 </span>
                               ) : (
-                                <span className="px-1.5 py-0.5 rounded bg-slate-50 text-slate-400 border border-dashed border-slate-200 text-[11px]">
+                                <span className="px-1.5 py-0.5 rounded bg-slate-50 text-slate-400 border border-dashed border-slate-200 text-[13px]">
                                   主体（空）
                                 </span>
                               )}
                               {r.tier ? (
-                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[11px]">
-                                  {r.tier}级
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-semibold text-[13px] ${
+                                    r.tier === 'A'
+                                      ? 'bg-rose-50 text-rose-600'
+                                      : r.tier === 'B'
+                                        ? 'bg-amber-50 text-amber-600'
+                                        : r.tier === 'C'
+                                          ? 'bg-sky-50 text-sky-600'
+                                          : 'bg-slate-100 text-slate-500'
+                                  }`}
+                                >
+                                  {formatTierLabel(r.tier)}
                                 </span>
                               ) : (
-                                <span className="px-1.5 py-0.5 rounded bg-slate-50 text-slate-400 border border-dashed border-slate-200 text-[11px]">
-                                  分级（空）
+                                <span className="px-1.5 py-0.5 rounded bg-slate-50 text-slate-400 border border-dashed border-slate-200 text-[13px]">
+                                  意向度（空）
                                 </span>
                               )}
                               {r.intended_products.length > 0 ? (
-                                <span className="text-[10px] text-indigo-600">{r.intended_products.join('/')}</span>
+                                <span className="text-[12px] text-indigo-600">{r.intended_products.join('/')}</span>
                               ) : (
-                                <span className="text-[10px] text-slate-300">产品（空）</span>
+                                <span className="text-[12px] text-slate-300">产品（空）</span>
                               )}
                             </div>
-                            <div className="text-[10px] text-slate-400">
+                            <div className="text-[12px] text-slate-400">
                               纳税人：{r.taxpayer_type || '（空）'} · 来源：{r.lead_source || '（空）'}
                             </div>
                             {extraEntries.length > 0 && (
                               <div className="flex flex-wrap gap-1 pt-0.5">
                                 {extraEntries.slice(0, 3).map(([k, v]) => (
-                                  <span key={k} className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-100 text-[10px]">
+                                  <span key={k} className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-100 text-[12px]">
                                     {k}: {v}
                                   </span>
                                 ))}
                                 {extraEntries.length > 3 && (
-                                  <span className="text-[10px] text-slate-400">+{extraEntries.length - 3}项</span>
+                                  <span className="text-[12px] text-slate-400">+{extraEntries.length - 3}项</span>
                                 )}
                               </div>
                             )}
@@ -1188,13 +1268,13 @@ export default function ImportPage() {
                             {r.diff_fields.length > 0 && (
                               <button
                                 onClick={() => setExpandedRow(isExpanded ? null : r.row_index)}
-                                className="block text-[11px] text-indigo-600 hover:underline"
+                                className="block text-[13px] text-indigo-600 hover:underline"
                               >
                                 {isExpanded ? '收起' : '查看'}字段级 Diff（{r.diff_fields.length} 项）
                               </button>
                             )}
                             {r.warnings.map((w, wi) => (
-                              <div key={wi} className="text-[10px] text-amber-700">
+                              <div key={wi} className="text-[12px] text-amber-700">
                                 • {w}
                               </div>
                             ))}
@@ -1222,14 +1302,14 @@ export default function ImportPage() {
                         {isExpanded && r.diff_fields.length > 0 && (
                           <tr className="bg-slate-50/90">
                             <td colSpan={6} className="px-6 py-3">
-                              <div className="text-[11px] font-semibold text-slate-700 mb-2">
+                              <div className="text-[13px] font-semibold text-slate-700 mb-2">
                                 字段级对照 Diff（左：客户池已有值 → 右：表格即将导入值）
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                                 {r.diff_fields.map((d) => (
                                   <div
                                     key={d.field}
-                                    className={`px-2.5 py-1.5 rounded border text-[11px] ${
+                                    className={`px-2.5 py-1.5 rounded border text-[13px] ${
                                       d.kind === 'fill_empty'
                                         ? 'bg-sky-50 border-sky-200 text-sky-900'
                                         : d.kind === 'conflict'
@@ -1239,7 +1319,7 @@ export default function ImportPage() {
                                   >
                                     <div className="flex justify-between font-medium">
                                       <span>{d.label}</span>
-                                      <span className="text-[10px]">
+                                      <span className="text-[12px]">
                                         {d.kind === 'fill_empty' ? '可补空' : d.kind === 'conflict' ? '有差异' : '一致'}
                                       </span>
                                     </div>
@@ -1353,7 +1433,7 @@ export default function ImportPage() {
                     {b.template_file_name ? (
                       <a
                         href={`/api/import/batches/${b.id}/template`}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-indigo-200 bg-indigo-50 text-indigo-700 text-[11px] hover:bg-indigo-100"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-indigo-200 bg-indigo-50 text-indigo-700 text-[13px] hover:bg-indigo-100"
                       >
                         <Download className="w-3 h-3" /> 下载模板
                       </a>
@@ -1478,7 +1558,7 @@ export default function ImportPage() {
                   rows={2}
                   value={aiForm.custom_prompt}
                   onChange={(e) => setAiForm({ ...aiForm, custom_prompt: e.target.value })}
-                  placeholder="例如：服务户数超过100户的持证代账机构优先评为 A 级..."
+                  placeholder="例如：备注含「急需/约演示/要报价」优先标为高意向..."
                   className="w-full px-3 py-2 rounded-lg border border-slate-200"
                 />
               </label>

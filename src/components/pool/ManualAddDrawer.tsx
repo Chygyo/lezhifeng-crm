@@ -2,7 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import { X, AlertTriangle, CheckCircle2 } from 'lucide-react';
-import { ENTITY_TYPES, INTENDED_PRODUCTS, LEAD_SOURCES, POOL_STATUS_LABELS, REGION_OPTIONS, type AppRole, type CustomerPool, type DedupeResult } from '@/lib/types';
+import { IntendedProductTagPicker } from '@/components/IntendedProductTags';
+import { REGION_OPTIONS } from '@/lib/china-regions';
+import { ENTITY_TYPES, LEAD_SOURCES, POOL_STATUS_LABELS, type AppRole, type CustomerPool, type DedupeResult } from '@/lib/types';
 
 interface Props {
   open: boolean;
@@ -22,8 +24,8 @@ export function ManualAddDrawer({ open, pools, uploadablePools, userRole, defaul
   const [companyName, setCompanyName] = useState('');
   const [creditCode, setCreditCode] = useState('');
   const [entityType, setEntityType] = useState<string>('持证代账机构');
-  const [product, setProduct] = useState<string>('代账+AI开票双品');
-  const [tier, setTier] = useState<'A' | 'B' | 'C'>('B');
+  const [intendedProducts, setIntendedProducts] = useState<string[]>(['乐智蜂基础版']);
+  const [tier, setTier] = useState<'A' | 'B' | 'C' | 'D' | ''>('');
   const [province, setProvince] = useState('福建省');
   const [city, setCity] = useState('泉州市');
   const [district, setDistrict] = useState('丰泽区');
@@ -88,8 +90,8 @@ export function ManualAddDrawer({ open, pools, uploadablePools, userRole, defaul
           company_name: companyName,
           credit_code: creditCode || null,
           entity_type: entityType,
-          intended_products: [product],
-          tier,
+          intended_products: intendedProducts,
+          tier: tier || null,
           province,
           city,
           district,
@@ -106,6 +108,7 @@ export function ManualAddDrawer({ open, pools, uploadablePools, userRole, defaul
       }
       setCompanyName('');
       setCreditCode('');
+      setIntendedProducts(['乐智蜂基础版']);
       setContactName('');
       setContactPhone('');
       setDedupe(null);
@@ -119,7 +122,7 @@ export function ManualAddDrawer({ open, pools, uploadablePools, userRole, defaul
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
       <div className="fixed inset-0 bg-slate-900/30" onClick={onClose} />
-      <form onSubmit={handleSubmit} className="relative z-10 w-full max-w-lg bg-white h-full shadow-2xl border-l border-slate-200 flex flex-col">
+      <form onSubmit={handleSubmit} className="relative z-10 w-full max-w-xl bg-white h-full shadow-2xl border-l border-slate-200 flex flex-col">
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
           <h2 className="font-semibold text-base text-slate-900">手工新增客户（实时查重）</h2>
           <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100">
@@ -146,7 +149,7 @@ export function ManualAddDrawer({ open, pools, uploadablePools, userRole, defaul
                 {dedupe.has_exact_match ? '发现精确重复客户，禁止重复建档' : '发现疑似重复客户，请核实后录入'}
               </div>
               {dedupe.matches.map((m) => (
-                <div key={m.customer_id} className="pl-5 text-[11px]">
+                <div key={m.customer_id} className="pl-5 text-[13px]">
                   · {m.company_name}（{POOL_STATUS_LABELS[m.pool_status]}
                   {m.owner_name ? `，负责人：${m.owner_name}` : ''}）— {m.match_reason}
                 </div>
@@ -189,7 +192,7 @@ export function ManualAddDrawer({ open, pools, uploadablePools, userRole, defaul
             </div>
           </div>
           {mode === 'pool' && userRole === 'sales_manager' && (
-            <div className="p-2.5 rounded-lg bg-violet-50 border border-violet-200 text-[11px] text-violet-800">
+            <div className="p-2.5 rounded-lg bg-violet-50 border border-violet-200 text-[13px] text-violet-800">
               权限说明：销售主管录入线索仅限放入本团队专属客户池，不可上传至公司公共客户池（老板/管理员可查看全部团队池）。
             </div>
           )}
@@ -215,7 +218,7 @@ export function ManualAddDrawer({ open, pools, uploadablePools, userRole, defaul
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">主体类型</label>
               <select value={entityType} onChange={(e) => setEntityType(e.target.value)} className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-200 bg-white">
@@ -223,19 +226,20 @@ export function ManualAddDrawer({ open, pools, uploadablePools, userRole, defaul
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">意向产品</label>
-              <select value={product} onChange={(e) => setProduct(e.target.value)} className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-200 bg-white">
-                {INTENDED_PRODUCTS.map((t) => <option key={t} value={t}>{t}</option>)}
+              <label className="block text-xs font-medium text-slate-600 mb-1">意向度等级</label>
+              <select value={tier} onChange={(e) => setTier(e.target.value as 'A' | 'B' | 'C' | 'D' | '')} className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-200 bg-white">
+                <option value="">未评估</option>
+                <option value="A">高意向</option>
+                <option value="B">中意向</option>
+                <option value="C">低意向</option>
+                <option value="D">无意向</option>
               </select>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">客户分级</label>
-              <select value={tier} onChange={(e) => setTier(e.target.value as 'A' | 'B' | 'C')} className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-200 bg-white">
-                <option value="A">A 级（重点）</option>
-                <option value="B">B 级（标准）</option>
-                <option value="C">C 级（长尾）</option>
-              </select>
-            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1.5">意向产品标签（可多选，支持自定义添加）</label>
+            <IntendedProductTagPicker value={intendedProducts} onChange={setIntendedProducts} />
           </div>
 
           <div className="grid grid-cols-3 gap-3">

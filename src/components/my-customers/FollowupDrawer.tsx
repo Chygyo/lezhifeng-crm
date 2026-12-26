@@ -1,8 +1,15 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { X, MessageSquarePlus } from 'lucide-react';
-import { FOLLOW_TYPE_LABELS, type FollowType, type MyCustomerItem } from '@/lib/types';
+import {
+  FOLLOW_TYPE_LABELS,
+  TIER_LABELS,
+  TIER_ORDER,
+  type CustomerTier,
+  type FollowType,
+  type MyCustomerItem,
+} from '@/lib/types';
 
 interface Props {
   customer: MyCustomerItem | null;
@@ -15,8 +22,13 @@ export function FollowupDrawer({ customer, onClose, onSaved }: Props) {
   const [content, setContent] = useState('');
   const [nextFollowAt, setNextFollowAt] = useState('');
   const [isPublic, setIsPublic] = useState(false);
+  const [tier, setTier] = useState<CustomerTier | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTier(customer?.tier ?? null);
+  }, [customer?.id, customer?.tier]);
 
   if (!customer) return null;
 
@@ -34,6 +46,7 @@ export function FollowupDrawer({ customer, onClose, onSaved }: Props) {
           content,
           next_follow_at: nextFollowAt ? new Date(nextFollowAt).toISOString() : null,
           is_public_summary: isPublic,
+          tier,
         }),
       });
       const json = (await res.json()) as { message?: string };
@@ -54,7 +67,7 @@ export function FollowupDrawer({ customer, onClose, onSaved }: Props) {
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
       <div className="fixed inset-0 bg-slate-900/30" onClick={onClose} />
-      <form onSubmit={handleSubmit} className="relative z-10 w-full max-w-md bg-white h-full shadow-2xl border-l border-slate-200 flex flex-col">
+      <form onSubmit={handleSubmit} className="relative z-10 w-full max-w-lg bg-white h-full shadow-2xl border-l border-slate-200 flex flex-col">
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-2 min-w-0">
             <MessageSquarePlus className="w-5 h-5 text-indigo-600 shrink-0" />
@@ -95,6 +108,37 @@ export function FollowupDrawer({ customer, onClose, onSaved }: Props) {
                   {FOLLOW_TYPE_LABELS[t]}
                 </button>
               ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1.5">更新客户意向度（随跟进保存）</label>
+            <div className="flex flex-wrap gap-1.5">
+              {([null, ...TIER_ORDER] as Array<CustomerTier | null>).map((t) => {
+                const active = tier === t;
+                const activeCls =
+                  t === 'A'
+                    ? 'bg-rose-50 border-rose-300 text-rose-700 font-semibold'
+                    : t === 'B'
+                      ? 'bg-amber-50 border-amber-300 text-amber-700 font-semibold'
+                      : t === 'C'
+                        ? 'bg-sky-50 border-sky-300 text-sky-700 font-semibold'
+                        : t === 'D'
+                          ? 'bg-slate-200 border-slate-400 text-slate-800 font-semibold'
+                          : 'bg-indigo-50 border-indigo-300 text-indigo-700 font-semibold';
+                return (
+                  <button
+                    type="button"
+                    key={t ?? 'none'}
+                    onClick={() => setTier(t)}
+                    className={`px-2.5 py-1 rounded-full text-xs border transition-colors ${
+                      active ? activeCls : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {t ? TIER_LABELS[t] : '未评估'}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

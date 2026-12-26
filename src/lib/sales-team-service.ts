@@ -187,6 +187,149 @@ export async function listSalesTeams(user: UserProfile): Promise<SalesTeamWithSt
   });
 }
 
+export async function ensureTeamPoolForSupabase(
+  supabase: ReturnType<typeof createSupabaseDataClient>,
+  team: Pick<SalesTeam, 'id' | 'name' | 'manager_personal_hold_limit' | 'is_active'>,
+): Promise<CustomerPool | null> {
+  const { data: existing, error: selErr } = await supabase
+    .from('customer_pools')
+    .select('*')
+    .eq('team_id', team.id)
+    .maybeSingle();
+  if (selErr) {
+    throw new HttpError(500, 'TEAM_POOL_QUERY_FAILED', `查询团队专属客户池失败：${selErr.message}`);
+  }
+  if (existing) {
+    const pool = existing as CustomerPool;
+    if (team.is_active && !pool.is_active) {
+      const { data: reactivated, error: actErr } = await supabase
+        .from('customer_pools')
+        .update({ is_active: true })
+        .eq('id', pool.id)
+        .select('*')
+        .single();
+      if (actErr) {
+        throw new HttpError(500, 'TEAM_POOL_ACTIVATE_FAILED', `启用团队专属客户池失败：${actErr.message}`);
+      }
+      return reactivated as CustomerPool;
+    }
+    return pool;
+  }
+  if (!team.is_active) return null;
+
+  const basePayload = {
+    name: `${team.name}专属客户池`,
+    description: `${team.name}独立客户池，仅本团队成员与老板/管理员可见，主管可上传导入至本池。`,
+    team_id: team.id,
+    is_active: true,
+    max_hold_count: 50,
+    manager_max_hold_count: team.manager_personal_hold_limit ?? 80,
+    daily_claim_limit: 20,
+    first_follow_days: 3,
+    inactive_reclaim_days: 14,
+    warn_before_days: 3,
+    cooldown_days: 7,
+    mask_phone_in_pool: true,
+    allowed_roles: ['boss', 'admin', 'sales_manager', 'sales'],
+  };
+
+  const primaryCode = `team_pool_${team.id.slice(0, 8)}`;
+  const { data: created, error: insErr } = await supabase
+    .from('customer_pools')
+    .insert({ ...basePayload, code: primaryCode })
+    .select('*')
+    .single();
+  if (!insErr && created) {
+    return created as CustomerPool;
+  }
+  if (insErr?.code === '23505') {
+    const { data: afterRace } = await supabase
+      .from('customer_pools')
+      .select('*')
+      .eq('team_id', team.id)
+      .maybeSingle();
+    if (afterRace) return afterRace as CustomerPool;
+
+    const fallbackCode = `team_pool_${team.id.replace(/-/g, '').slice(0, 16)}`;
+    const { data: retryData, error: retryErr } = await supabase
+      .from('customer_pools')
+      .insert({ ...basePayload, code: fallbackCode })
+      .select('*')
+      .single();
+    if (!retryErr && retryData) {
+      return retryData as CustomerPool;
+    }
+    throw new HttpError(500, 'TEAM_POOL_CREATE_FAILED', `自动创建团队专属客户池失败：${retryErr?.message || insErr.message}`);
+  }
+  throw new HttpError(500, 'TEAM_POOL_CREATE_FAILED', `自动创建团队专属客户池失败：${insErr?.message || '未知错误'}`);
+}
+
+export async function ensureAllActiveTeamPools(): Promise<void> {
+  if (isSupabaseConfigured()) {
+    const supabase = createSupabaseDataClient();
+    const [teamsRes, poolsRes] = await Promise.all([
+      supabase.from('sales_teams').select('id, name, manager_personal_hold_limit, is_active').eq('is_active', true),
+      supabase.from('customer_pools').select('id, team_id, is_active'),
+    ]);
+    if (teamsRes.error || poolsRes.error) return;
+    const teams = (teamsRes.data ?? []) as Array<Pick<SalesTeam, 'id' | 'name' | 'manager_personal_hold_limit' | 'is_active'>>;
+    const poolByTeam = new Map(
+      ((poolsRes.data ?? []) as Array<{ id: string; team_id: string | null; is_active: boolean }>)
+        .filter((p): p is { id: string; team_id: string; is_active: boolean } => Boolean(p.team_id))
+        .map((p) => [p.team_id, p]),
+    );
+    for (const team of teams) {
+      const existing = poolByTeam.get(team.id);
+      if (!existing || !existing.is_active) {
+        await ensureTeamPoolForSupabase(supabase, team);
+      }
+    }
+    return;
+  }
+
+  await withLocalDb((db) => {
+    const now = new Date().toISOString();
+    let changed = false;
+    for (const team of db.sales_teams) {
+      if (!team.is_active) continue;
+      const existing = db.customer_pools.find((p) => p.team_id === team.id);
+      if (existing) {
+        if (!existing.is_active) {
+          existing.is_active = true;
+          existing.updated_at = now;
+          changed = true;
+        }
+        continue;
+      }
+      const primaryCode = `team_pool_${team.id.slice(0, 8)}`;
+      const code = db.customer_pools.some((p) => p.code === primaryCode)
+        ? `team_pool_${team.id.replace(/-/g, '').slice(0, 16)}`
+        : primaryCode;
+      db.customer_pools.push({
+        id: crypto.randomUUID(),
+        code,
+        name: `${team.name}专属客户池`,
+        description: `${team.name}独立客户池，仅本团队成员与老板/管理员可见，主管可上传导入至本池。`,
+        team_id: team.id,
+        is_active: true,
+        max_hold_count: 50,
+        manager_max_hold_count: team.manager_personal_hold_limit ?? 80,
+        daily_claim_limit: 20,
+        first_follow_days: 3,
+        inactive_reclaim_days: 14,
+        warn_before_days: 3,
+        cooldown_days: 7,
+        mask_phone_in_pool: true,
+        allowed_roles: ['boss', 'admin', 'sales_manager', 'sales'],
+        created_at: now,
+        updated_at: now,
+      });
+      changed = true;
+    }
+    return changed;
+  }, true);
+}
+
 export async function createSalesTeam(
   user: UserProfile,
   input: {
@@ -197,7 +340,7 @@ export async function createSalesTeam(
     monthly_target?: number;
     member_ids?: string[];
   },
-): Promise<SalesTeam> {
+): Promise<SalesTeam & { pool_id?: string | null; pool_name?: string | null }> {
   if (!['boss', 'admin'].includes(user.role)) {
     throw new HttpError(403, 'FORBIDDEN', '仅老板或系统管理员可创建销售团队');
   }
@@ -231,24 +374,13 @@ export async function createSalesTeam(
         .update({ team_id: created.id, department: cleanName })
         .in('id', memberIds);
     }
-    // 自动创建团队专属客户池
-    await supabase.from('customer_pools').insert({
-      code: `team_pool_${created.id.slice(0, 8)}`,
-      name: `${cleanName}专属客户池`,
-      description: `${cleanName}独立客户池，仅本团队成员与老板/管理员可见，主管可上传导入至本池。`,
-      team_id: created.id,
-      is_active: true,
-      max_hold_count: 50,
-      manager_max_hold_count: mgrLimit,
-      daily_claim_limit: 20,
-      first_follow_days: 3,
-      inactive_reclaim_days: 14,
-      warn_before_days: 3,
-      cooldown_days: 7,
-      mask_phone_in_pool: true,
-      allowed_roles: ['boss', 'admin', 'sales_manager', 'sales'],
-    });
-    return created;
+    // 自动创建团队专属客户池（强校验错误，绝不静默失败）
+    const createdPool = await ensureTeamPoolForSupabase(supabase, created);
+    return {
+      ...created,
+      pool_id: createdPool?.id ?? null,
+      pool_name: createdPool?.name ?? null,
+    };
   }
 
   return withLocalDb((db) => {
@@ -268,9 +400,11 @@ export async function createSalesTeam(
       updated_at: now,
     };
     db.sales_teams.push(created);
-    db.customer_pools.push({
+    const createdPool: CustomerPool = {
       id: crypto.randomUUID(),
-      code: `team_pool_${created.id.slice(0, 8)}`,
+      code: db.customer_pools.some((p) => p.code === `team_pool_${created.id.slice(0, 8)}`)
+        ? `team_pool_${created.id.replace(/-/g, '').slice(0, 16)}`
+        : `team_pool_${created.id.slice(0, 8)}`,
       name: `${cleanName}专属客户池`,
       description: `${cleanName}独立客户池，仅本团队成员与老板/管理员可见，主管可上传导入至本池。`,
       team_id: created.id,
@@ -286,7 +420,8 @@ export async function createSalesTeam(
       allowed_roles: ['boss', 'admin', 'sales_manager', 'sales'],
       created_at: now,
       updated_at: now,
-    });
+    };
+    db.customer_pools.push(createdPool);
     for (const u of db.user_profiles) {
       if (memberIds.includes(u.id)) {
         u.team_id = created.id;
@@ -294,7 +429,11 @@ export async function createSalesTeam(
         u.updated_at = now;
       }
     }
-    return created;
+    return {
+      ...created,
+      pool_id: createdPool.id,
+      pool_name: createdPool.name,
+    };
   }, true);
 }
 
@@ -365,10 +504,10 @@ export async function updateSalesTeam(
     } else if (patch.name && patch.name.trim() !== curr.name) {
       await supabase.from('user_profiles').update({ department: updated.name }).eq('team_id', teamId);
     }
-    // 同步专属客户池名称与主管额度上限
+    // 同步专属客户池名称与主管额度上限（缺失时自动补建或重新激活）
     const { data: teamPool } = await supabase
       .from('customer_pools')
-      .select('id, name')
+      .select('id, name, is_active')
       .eq('team_id', teamId)
       .maybeSingle();
     if (teamPool) {
@@ -379,9 +518,14 @@ export async function updateSalesTeam(
       if (patch.manager_personal_hold_limit !== undefined) {
         poolPatch.manager_max_hold_count = patch.manager_personal_hold_limit;
       }
+      if (updated.is_active && !teamPool.is_active) {
+        poolPatch.is_active = true;
+      }
       if (Object.keys(poolPatch).length > 0) {
         await supabase.from('customer_pools').update(poolPatch).eq('id', teamPool.id);
       }
+    } else if (updated.is_active) {
+      await ensureTeamPoolForSupabase(supabase, updated);
     }
     return updated;
   }
@@ -445,6 +589,34 @@ export async function updateSalesTeam(
         teamPool.manager_max_hold_count = patch.manager_personal_hold_limit;
         teamPool.updated_at = now;
       }
+      if (team.is_active && !teamPool.is_active) {
+        teamPool.is_active = true;
+        teamPool.updated_at = now;
+      }
+    } else if (team.is_active) {
+      const primaryCode = `team_pool_${team.id.slice(0, 8)}`;
+      const code = db.customer_pools.some((p) => p.code === primaryCode)
+        ? `team_pool_${team.id.replace(/-/g, '').slice(0, 16)}`
+        : primaryCode;
+      db.customer_pools.push({
+        id: crypto.randomUUID(),
+        code,
+        name: `${team.name}专属客户池`,
+        description: `${team.name}独立客户池，仅本团队成员与老板/管理员可见，主管可上传导入至本池。`,
+        team_id: team.id,
+        is_active: true,
+        max_hold_count: 50,
+        manager_max_hold_count: team.manager_personal_hold_limit ?? 80,
+        daily_claim_limit: 20,
+        first_follow_days: 3,
+        inactive_reclaim_days: 14,
+        warn_before_days: 3,
+        cooldown_days: 7,
+        mask_phone_in_pool: true,
+        allowed_roles: ['boss', 'admin', 'sales_manager', 'sales'],
+        created_at: now,
+        updated_at: now,
+      });
     }
     return team;
   }, true);

@@ -28,7 +28,7 @@ export function BossDashboard({ data }: { data: DashboardData }) {
       {/* 老板经营驾驶舱深金头栏 */}
       <div className="rounded-2xl bg-gradient-to-r from-slate-900 via-slate-800 to-amber-950 text-white p-6 flex flex-wrap items-center justify-between gap-4 shadow-md">
         <div className="space-y-1.5">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 text-[11px] font-medium border border-amber-400/30">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 text-[13px] font-medium border border-amber-400/30">
             <Crown className="w-3.5 h-3.5" /> 老板经营驾驶舱 · 全局决策视角
           </div>
           <h1 className="text-xl font-bold tracking-tight">
@@ -164,15 +164,15 @@ export function BossDashboard({ data }: { data: DashboardData }) {
             <div className="grid grid-cols-3 gap-2 text-center text-xs pt-1">
               <div className="p-2 rounded-lg bg-sky-50 text-sky-800">
                 <div className="font-bold text-base">{s.pool_health.in_pool}</div>
-                <div className="text-[11px]">公海待领</div>
+                <div className="text-[13px]">公海待领</div>
               </div>
               <div className="p-2 rounded-lg bg-indigo-50 text-indigo-800">
                 <div className="font-bold text-base">{s.pool_health.claimed}</div>
-                <div className="text-[11px]">跟进中</div>
+                <div className="text-[13px]">跟进中</div>
               </div>
               <div className="p-2 rounded-lg bg-emerald-50 text-emerald-800">
                 <div className="font-bold text-base">{s.pool_health.protected}</div>
-                <div className="text-[11px]">保护/成交</div>
+                <div className="text-[13px]">保护/成交</div>
               </div>
             </div>
           </div>
@@ -211,7 +211,7 @@ export function BossDashboard({ data }: { data: DashboardData }) {
               <div key={t.team_id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-semibold text-slate-900 truncate">
-                    <span className={`inline-flex items-center justify-center w-5 h-5 rounded-full text-[10px] font-bold mr-1.5 ${idx === 0 ? 'bg-amber-100 text-amber-800' : 'bg-slate-200 text-slate-700'}`}>
+                    <span className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-[12px] font-bold mr-1.5 ${idx === 0 ? 'bg-amber-100 text-amber-800' : 'bg-slate-200 text-slate-700'}`}>
                       {idx + 1}
                     </span>
                     {t.team_name}
@@ -230,7 +230,7 @@ export function BossDashboard({ data }: { data: DashboardData }) {
                     style={{ width: `${Math.min(100, Math.max(2, t.completion_rate))}%` }}
                   />
                 </div>
-                <div className="flex justify-between text-[11px] pt-0.5">
+                <div className="flex justify-between text-[13px] pt-0.5">
                   <span className="text-slate-600">签约 <strong className="text-slate-900">¥{t.contract_amount.toLocaleString()}</strong> / 目标 ¥{t.monthly_target.toLocaleString()}</span>
                   <span className="text-emerald-700 font-medium">回款 ¥{t.paid_amount.toLocaleString()}</span>
                 </div>
@@ -253,19 +253,19 @@ export function BossDashboard({ data }: { data: DashboardData }) {
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-500 border-b border-slate-100">
                 <tr>
-                  <th className="px-4 py-2.5">排名 / 成员</th>
-                  <th className="px-3 py-2.5 text-right">签约额</th>
-                  <th className="px-3 py-2.5 text-right">已回款</th>
-                  <th className="px-3 py-2.5 text-right">商机在途</th>
-                  <th className="px-4 py-2.5 text-right">持有 / 保护 / 跟进</th>
+                  <th className="px-4 py-3">排名 / 成员</th>
+                  <th className="px-3.5 py-3 text-right">签约额</th>
+                  <th className="px-3.5 py-3 text-right">已回款</th>
+                  <th className="px-3.5 py-3 text-right">商机在途</th>
+                  <th className="px-4 py-3 text-right">持有 / 保护 / 跟进</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {s.sales_ranking.map((r, idx) => (
                   <tr key={r.user_id} className="hover:bg-slate-50">
-                    <td className="px-4 py-2.5 font-medium text-slate-900 whitespace-nowrap">
+                    <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
                       <span
-                        className={`inline-flex items-center justify-center w-5 h-5 rounded-full text-[10px] font-bold mr-2 ${
+                        className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-[12px] font-bold mr-2 ${
                           idx === 0
                             ? 'bg-amber-100 text-amber-800'
                             : idx === 1
@@ -277,10 +277,10 @@ export function BossDashboard({ data }: { data: DashboardData }) {
                       </span>
                       {r.full_name}
                     </td>
-                    <td className="px-3 py-2.5 text-right font-semibold text-slate-900">¥{r.contract_amount.toLocaleString()}</td>
-                    <td className="px-3 py-2.5 text-right text-emerald-700 font-medium">¥{r.paid_amount.toLocaleString()}</td>
-                    <td className="px-3 py-2.5 text-right text-indigo-700">¥{r.opportunity_amount.toLocaleString()}</td>
-                    <td className="px-4 py-2.5 text-right text-slate-500 whitespace-nowrap">
+                    <td className="px-3.5 py-3 text-right font-semibold text-slate-900">¥{r.contract_amount.toLocaleString()}</td>
+                    <td className="px-3.5 py-3 text-right text-emerald-700 font-medium">¥{r.paid_amount.toLocaleString()}</td>
+                    <td className="px-3.5 py-3 text-right text-indigo-700">¥{r.opportunity_amount.toLocaleString()}</td>
+                    <td className="px-4 py-3 text-right text-slate-500 whitespace-nowrap">
                       {r.hold_count} / <span className="text-emerald-700">{r.protected_count}</span> / {r.followup_count}次
                     </td>
                   </tr>
@@ -305,7 +305,7 @@ export function BossDashboard({ data }: { data: DashboardData }) {
                   <div key={c.id} className="p-3 rounded-lg bg-slate-50 border border-slate-100 text-xs space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-slate-800 truncate">{c.company_name}</span>
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] shrink-0">
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[12px] shrink-0">
                         {CONTRACT_STATUS_LABELS[c.status]}
                       </span>
                     </div>

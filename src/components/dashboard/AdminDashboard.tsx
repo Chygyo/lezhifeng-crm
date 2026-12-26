@@ -70,7 +70,7 @@ export function AdminDashboard({
       {/* 系统管理员运维青蓝头栏 */}
       <div className="rounded-2xl bg-gradient-to-r from-cyan-950 via-slate-900 to-teal-900 text-white p-6 flex flex-wrap items-center justify-between gap-4 shadow-md">
         <div className="space-y-1.5">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cyan-400/20 text-cyan-200 text-[11px] font-medium border border-cyan-400/30">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cyan-400/20 text-cyan-200 text-[13px] font-medium border border-cyan-400/30">
             <ShieldCheck className="w-3.5 h-3.5" /> 系统管理员管控台 · 安全与运维视角
           </div>
           <h1 className="text-xl font-bold tracking-tight">
@@ -184,7 +184,7 @@ export function AdminDashboard({
                 <div key={c.id} className="px-5 py-3 flex items-center justify-between gap-3">
                   <div>
                     <div className="font-medium text-slate-900">{c.user_name || '-'} <span className="font-mono text-slate-400 ml-1">{c.phone}</span></div>
-                    <div className="text-[11px] text-slate-400">{formatDateTime(c.created_at)} 申请</div>
+                    <div className="text-[13px] text-slate-400">{formatDateTime(c.created_at)} 申请</div>
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="font-mono font-bold text-base tracking-widest text-indigo-700">{c.code}</span>
@@ -194,12 +194,12 @@ export function AdminDashboard({
                           await navigator.clipboard?.writeText(c.code);
                           showToast(`已复制验证码 ${c.code}`);
                         }}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-indigo-200 bg-indigo-50 text-indigo-700 text-[11px]"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-indigo-200 bg-indigo-50 text-indigo-700 text-[13px]"
                       >
                         <Copy className="w-3 h-3" /> 复制
                       </button>
                     ) : (
-                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[11px]">
+                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-500 text-[13px]">
                         {c.status === 'used' ? '已使用' : c.status === 'revoked' ? '已作废' : '已过期'}
                       </span>
                     )}
@@ -222,7 +222,7 @@ export function AdminDashboard({
               {s.recent_import_batches.map((b) => (
                 <div key={b.id} className="p-3 rounded-lg bg-slate-50 border border-slate-100 space-y-1">
                   <div className="font-medium text-slate-800 truncate">{b.file_name}</div>
-                  <div className="flex justify-between text-[11px] text-slate-500">
+                  <div className="flex justify-between text-[13px] text-slate-500">
                     <span>{b.ai_mode} · {b.operator_name || '-'}</span>
                     <span className="font-mono">+{b.inserted_count} / 补{b.filled_count} / 护{b.protected_count}</span>
                   </div>
@@ -244,7 +244,7 @@ export function AdminDashboard({
             <div key={l.id} className="text-xs border-l-2 border-cyan-400 pl-3 py-1 bg-slate-50/70 rounded-r-lg">
               <div className="flex justify-between gap-2">
                 <span className="font-medium text-slate-800 truncate">{l.company_name}</span>
-                <span className="text-[11px] text-slate-400 shrink-0">{formatDateTime(l.created_at)}</span>
+                <span className="text-[13px] text-slate-400 shrink-0">{formatDateTime(l.created_at)}</span>
               </div>
               <div className="text-slate-500 mt-0.5 truncate">
                 {l.operator_name || '系统任务'} · <span className="text-cyan-800 font-medium">{ACTION_LABELS[l.action]}</span>

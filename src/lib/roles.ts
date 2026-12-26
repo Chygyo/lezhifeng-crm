@@ -23,6 +23,14 @@ export function canClaimPool(role: AppRole | null | undefined): boolean {
   return role === 'boss' || role === 'admin' || role === 'sales_manager' || role === 'sales';
 }
 
+export function canDeletePool(role: AppRole | null | undefined): boolean {
+  return isManager(role);
+}
+
+export function canDeletePoolCustomer(role: AppRole | null | undefined): boolean {
+  return isManager(role);
+}
+
 export function canFinanceAccess(role: AppRole | null | undefined): boolean {
   return role === 'boss' || role === 'admin' || role === 'sales_manager' || role === 'finance';
 }

@@ -1,43 +1,25 @@
 'use client';
 
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import {
-  Hexagon,
   ShieldCheck,
   Smartphone,
   Lock,
   Eye,
   EyeOff,
   RefreshCw,
-  ChevronDown,
-  ChevronUp,
   KeyRound,
   Info,
   Loader2,
 } from 'lucide-react';
 import { useAuth } from '@/components/AppShell';
-
-const DEFAULT_TEST_ACCOUNTS = [
-  { name: '老板（经营驾驶舱）', role: '老板', phone: '13800000001' },
-  { name: '系统管理员（系统管理台）', role: '系统管理员', phone: '13800000000' },
-  { name: '林主管（销售主管台）', role: '销售主管', phone: '13800000002' },
-  { name: '张三（一线销售工作台）', role: '普通销售', phone: '13800000003' },
-  { name: '李四（一线销售工作台）', role: '普通销售', phone: '13800000004' },
-  { name: '王客服（实施客服）', role: '实施客服', phone: '13800000005' },
-];
+import { BrandLogo } from '@/components/BrandLogo';
 
 type LoginTab = 'password' | 'code';
 
-function safeNextPath(raw: string | null): string {
-  if (!raw) return '/';
-  if (raw.startsWith('/') && !raw.startsWith('//')) return raw;
-  return '/';
-}
-
 function LoginFormInner() {
   const router = useRouter();
-  const searchParams = useSearchParams();
   const { refreshAuth } = useAuth();
 
   const [tab, setTab] = useState<LoginTab>('password');
@@ -57,7 +39,6 @@ function LoginFormInner() {
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showTestAccounts, setShowTestAccounts] = useState(false);
 
   const fetchCaptcha = useCallback(async () => {
     setLoadingCaptcha(true);
@@ -113,8 +94,7 @@ function LoginFormInner() {
         return;
       }
       await refreshAuth();
-      const target = safeNextPath(searchParams.get('next'));
-      router.replace(target);
+      router.replace('/');
       router.refresh();
     } catch {
       setError('网络异常，请稍后重试');
@@ -181,8 +161,7 @@ function LoginFormInner() {
         return;
       }
       await refreshAuth();
-      const target = safeNextPath(searchParams.get('next'));
-      router.replace(target);
+      router.replace('/');
       router.refresh();
     } catch {
       setError('网络异常，请稍后重试');
@@ -192,17 +171,16 @@ function LoginFormInner() {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/30 to-slate-100 flex items-center justify-center p-6">
-      <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200/80 shadow-xl p-8 space-y-6">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-sm">
-            <Hexagon className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-lg font-bold text-slate-900">乐智蜂客户 CRM</h1>
-            <p className="text-xs text-slate-500">多产品 SaaS 客户池 · 商机 · 合同 · 权益底座</p>
-          </div>
+    <div className="min-h-screen bg-gradient-to-br from-[#eef5ff] via-[#f0f5f9] to-[#dbe9ff]/60 flex items-center justify-center p-6">
+      <div className="w-full max-w-md bg-white rounded-2xl border border-[#dbe9ff] shadow-xl overflow-hidden">
+        <div className="bg-[#122a4d] px-8 py-6 flex flex-col items-center text-center gap-2.5">
+          <BrandLogo className="h-[52px] w-auto select-none" />
+          <p className="text-xs text-[#b8cbe3]">
+            智算盈 CRM · 多产品 SaaS 客户池与商机权益平台
+          </p>
         </div>
+
+        <div className="p-8 space-y-6">
 
         {/* 双模式切换 Tab */}
         <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 text-xs font-medium">
@@ -323,7 +301,7 @@ function LoginFormInner() {
           </form>
         ) : (
           <form onSubmit={handleCodeLogin} className="space-y-3.5 text-sm">
-            <div className="p-3 rounded-lg bg-indigo-50/70 border border-indigo-100 text-[11px] text-indigo-800 flex items-start gap-2">
+            <div className="p-3 rounded-lg bg-indigo-50/70 border border-indigo-100 text-[13px] text-indigo-800 flex items-start gap-2">
               <Info className="w-4 h-4 shrink-0 mt-0.5 text-indigo-600" />
               <span>
                 当前为<strong>管理员后台取码模式</strong>（暂未接入短信）：输入手机号与图形验证码后点击「获取验证码」，请联系管理员在「公海规则与团队 → 登录验证码发放台」查看 6 位验证码。
@@ -407,35 +385,6 @@ function LoginFormInner() {
             </button>
           </form>
         )}
-
-        {/* 默认折叠的测试账号参考抽屉 */}
-        <div className="border-t border-slate-100 pt-4">
-          <button
-            type="button"
-            onClick={() => setShowTestAccounts((v) => !v)}
-            className="w-full flex items-center justify-between text-xs text-slate-500 hover:text-indigo-600"
-          >
-            <span>查看默认内测账号（点击可填入手机号）</span>
-            {showTestAccounts ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-          </button>
-          {showTestAccounts && (
-            <div className="mt-3 space-y-1.5 text-xs">
-              <div className="text-[11px] text-slate-500 px-2 pb-1">
-                默认初始密码：<code className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-mono">Lzf@123456</code>（登录后请在左下角修改）
-              </div>
-              {DEFAULT_TEST_ACCOUNTS.map((acc) => (
-                <button
-                  key={acc.phone}
-                  type="button"
-                  onClick={() => setPhone(acc.phone)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-100 bg-slate-50 hover:bg-indigo-50/60 hover:border-indigo-200 flex items-center justify-between transition-colors"
-                >
-                  <span className="text-slate-700 font-medium">{acc.name}</span>
-                  <span className="font-mono text-indigo-700">{acc.phone}</span>
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       </div>
     </div>

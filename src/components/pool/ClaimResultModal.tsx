@@ -63,7 +63,7 @@ export function ClaimResultModal({
                 {result.failed.map((f) => (
                   <li key={f.customer_id} className="flex flex-col">
                     <span className="font-medium">{f.company_name || f.customer_id}</span>
-                    <span className="text-[11px] text-rose-700">
+                    <span className="text-[13px] text-rose-700">
                       {f.message}
                       {f.cooldown_until ? `（解禁：${formatDateTime(f.cooldown_until)}）` : ''}
                     </span>

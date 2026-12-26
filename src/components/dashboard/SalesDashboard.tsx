@@ -27,11 +27,11 @@ export function SalesDashboard({ data }: { data: DashboardData }) {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2 mb-1.5">
-            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-medium border border-indigo-100">
+            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[13px] font-medium border border-indigo-100">
               {isSalesMgr ? '销售主管作战台 · 个人 + 团队调度' : '一线销售工作台 · 抢单保活与推进'}
             </div>
             {!isSalesMgr && data.my_team && (
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px] font-medium border border-slate-200">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[13px] font-medium border border-slate-200">
                 <Users className="w-3 h-3 text-indigo-600" />
                 <span>{data.my_team.name}</span>
                 <span className="text-slate-400">·</span>
@@ -148,7 +148,7 @@ export function SalesDashboard({ data }: { data: DashboardData }) {
                   <h2 className="font-semibold text-sm text-indigo-950">
                     团队指挥舱 · {mgr.team_names.length > 0 ? mgr.team_names.join(' / ') : '我的销售团队'}
                   </h2>
-                  <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[11px] font-medium">
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 text-[13px] font-medium">
                     共 {mgr.member_count} 人
                   </span>
                 </div>
@@ -192,7 +192,7 @@ export function SalesDashboard({ data }: { data: DashboardData }) {
                 <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
                   <div className="h-full rounded-full bg-indigo-600" style={{ width: `${capRate}%` }} />
                 </div>
-                <div className="text-[11px] text-slate-500">保护 {mgr.team_protected_count} 家 · 掉海预警 <span className={mgr.team_warning_count > 0 ? 'text-rose-600 font-semibold' : ''}>{mgr.team_warning_count}</span> 家</div>
+                <div className="text-[13px] text-slate-500">保护 {mgr.team_protected_count} 家 · 掉海预警 <span className={mgr.team_warning_count > 0 ? 'text-rose-600 font-semibold' : ''}>{mgr.team_warning_count}</span> 家</div>
               </div>
 
               <div className="bg-white/90 rounded-xl border border-indigo-100 p-3.5 space-y-1.5">
@@ -207,13 +207,13 @@ export function SalesDashboard({ data }: { data: DashboardData }) {
                 <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
                   <div className="h-full rounded-full bg-emerald-500" style={{ width: `${targetRate}%` }} />
                 </div>
-                <div className="text-[11px] text-slate-500">已回款 ¥{mgr.team_paid_amount.toLocaleString()}</div>
+                <div className="text-[13px] text-slate-500">已回款 ¥{mgr.team_paid_amount.toLocaleString()}</div>
               </div>
 
               <Link href="/opportunities" className="bg-white/90 rounded-xl border border-indigo-100 p-3.5 flex flex-col justify-between hover:border-indigo-300 transition-colors">
                 <div className="text-slate-500">团队漏斗在途总额</div>
                 <div className="text-lg font-bold text-indigo-700 my-1">¥{mgr.team_pipeline_amount.toLocaleString()}</div>
-                <div className="text-[11px] text-indigo-600 inline-flex items-center gap-1">查看团队商机漏斗 <ArrowRight className="w-3 h-3" /></div>
+                <div className="text-[13px] text-indigo-600 inline-flex items-center gap-1">查看团队商机漏斗 <ArrowRight className="w-3 h-3" /></div>
               </Link>
             </div>
 
@@ -227,15 +227,15 @@ export function SalesDashboard({ data }: { data: DashboardData }) {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-slate-900 truncate">{m.full_name}</span>
-                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 ${m.role === 'sales_manager' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-600'}`}>
+                      <span className={`px-1.5 py-0.5 rounded text-[12px] font-medium shrink-0 ${m.role === 'sales_manager' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-600'}`}>
                         {m.role === 'sales_manager' ? '主管' : '销售'}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between text-[11px]">
+                    <div className="flex items-center justify-between text-[13px]">
                       <span className="text-slate-500">私海持有</span>
                       <span className="font-mono font-semibold text-slate-900">{m.hold_count} / {m.max_hold_count}</span>
                     </div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <div className="flex items-center justify-between text-[13px] text-slate-500">
                       <span>签约 ¥{m.contract_amount.toLocaleString()}</span>
                       <span className={m.warning_count > 0 ? 'text-rose-600 font-medium' : 'text-emerald-700'}>
                         {m.warning_count > 0 ? `预警 ${m.warning_count}` : `保护 ${m.protected_count}`}
@@ -306,12 +306,32 @@ export function SalesDashboard({ data }: { data: DashboardData }) {
               <div className="py-6 text-center text-xs text-slate-400">暂无待办日程</div>
             ) : (
               <div className="space-y-2 text-xs">
-                {data.upcoming_tasks.slice(0, 4).map((t) => (
-                  <div key={t.id} className="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
-                    <div className="font-medium text-slate-800 truncate">{t.title}</div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">{t.company_name || '通用'} · 截止 {formatDateTime(t.due_at)}</div>
-                  </div>
-                ))}
+                {data.upcoming_tasks.slice(0, 4).map((t) => {
+                  const isPay = t.task_type === 'payment_confirm';
+                  return (
+                    <Link
+                      key={t.id}
+                      href="/tasks"
+                      className={`block p-2.5 rounded-lg border transition-colors ${
+                        isPay
+                          ? 'bg-amber-50 border-amber-200 hover:bg-amber-100/70'
+                          : 'bg-slate-50 border-slate-100 hover:bg-slate-100/70'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {isPay && (
+                          <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500 text-white text-[12px] font-semibold">
+                            回款确认
+                          </span>
+                        )}
+                        <span className="font-medium text-slate-800 truncate">{t.title}</span>
+                      </div>
+                      <div className="text-[13px] text-slate-400 mt-0.5">
+                        {t.company_name || '通用'} · 截止 {formatDateTime(t.due_at)}
+                      </div>
+                    </Link>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -325,7 +345,7 @@ export function SalesDashboard({ data }: { data: DashboardData }) {
                 {data.recent_logs.slice(0, 4).map((l) => (
                   <div key={l.id} className="text-xs border-l-2 border-indigo-200 pl-3 py-0.5">
                     <div className="font-medium text-slate-800 truncate">{l.company_name}</div>
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-[13px] text-slate-500">
                       {ACTION_LABELS[l.action]} · {formatDateTime(l.created_at)}
                     </div>
                   </div>

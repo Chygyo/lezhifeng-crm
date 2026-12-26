@@ -11,7 +11,7 @@ const RowSchema = z.object({
   entity_type: z.string().nullable(),
   taxpayer_type: z.string().nullable(),
   intended_products: z.array(z.string()),
-  tier: z.enum(['A', 'B', 'C']).nullable(),
+  tier: z.enum(['A', 'B', 'C', 'D']).nullable(),
   ai_tags: z.array(z.string()),
   ai_reason: z.string().nullable(),
   province: z.string().nullable(),

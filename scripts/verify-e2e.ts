@@ -1577,7 +1577,164 @@ async function main() {
 
     console.log('✅ TC-28 passed (多维查重结果完整性)');
 
-    console.log('\n🎉 ALL E2E & SECURITY TESTS (TC-01 ~ TC-28) PASSED!');
+    // -------------------------------------------------------------------------
+    // TC-29: 意向度等级（高/中/低/无意向/未评估）支持即时修改与跟进联动更新
+    // -------------------------------------------------------------------------
+    const zhangTierCustId = '20000000-0000-4000-8000-000000000013';
+    const setLowD = await reqJson(`/api/my-customers/${zhangTierCustId}`, {
+      method: 'PATCH',
+      uid: USERS.ZHANG,
+      body: { tier: 'D' },
+    });
+    assert.equal(setLowD.status, 200, '销售应可将客户意向度改为 D（无意向）');
+    assert.equal(setLowD.json.customer.tier, 'D');
+
+    const clearTier = await reqJson(`/api/my-customers/${zhangTierCustId}`, {
+      method: 'PATCH',
+      uid: USERS.ZHANG,
+      body: { tier: null },
+    });
+    assert.equal(clearTier.status, 200, '销售应可将客户意向度清空为 null（未评估）');
+    assert.equal(clearTier.json.customer.tier, null);
+
+    const fwWithTier = await reqJson(`/api/my-customers/${zhangTierCustId}/followups`, {
+      method: 'POST',
+      uid: USERS.ZHANG,
+      body: { follow_type: 'phone', content: '客户明确下周安排演示，意向度升温', tier: 'A' },
+    });
+    assert.equal(fwWithTier.status, 201, '写跟进时同步修改意向度应成功');
+    assert.equal(fwWithTier.json.customer.tier, 'A', '跟进后客户意向度应同步更新为 A（高意向）');
+
+    const exportAfterTier = await fetch(`${BASE}/api/customers/export?scope=my_customers`, {
+      headers: { Cookie: cookie(USERS.ZHANG) },
+    });
+    const exportText = await exportAfterTier.text();
+    assert.ok(exportText.includes('意向度等级'), 'CSV 导出表头应为「意向度等级」');
+    assert.ok(exportText.includes('高意向'), 'CSV 导出值应包含中文「高意向」');
+    console.log('✅ TC-29 passed (意向度等级修改、置空、跟进联动更新与中文导出)');
+
+    // -------------------------------------------------------------------------
+    // TC-30: AI 导表联系人 5 级优先级逐行提取与兜底
+    // -------------------------------------------------------------------------
+    const cpWb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      cpWb,
+      XLSX.utils.aoa_to_sheet([
+        ['企业名称', '联系电话', '相关联系人', '法定代表人', '主要人员', '登记状态'],
+        ['优先级一财税测试有限公司', '13859001111(钱经理); 13959001112(赵财务)', '孙助理', '周老板', '林志强', '存续'],
+        ['优先级二财税测试有限公司', '13859002222', '孙助理', '周老板', '林志强', '存续'],
+        ['优先级三财税测试有限公司', '13859003333', '-', '周老板', '林志强', '存续'],
+        ['优先级四财税测试有限公司', '13859004444', '', '厦门星辰控股有限公司', '林志强', '存续'],
+        ['优先级五财税测试有限公司', '13859005555', '', '暂无', '小微企业', '存续'],
+      ]),
+      '客户名单',
+    );
+    const cpBuf = Buffer.from(XLSX.write(cpWb, { type: 'buffer', bookType: 'xlsx' }));
+    const fdCp = new FormData();
+    fdCp.append(
+      'file',
+      new Blob([new Uint8Array(cpBuf)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+      'contact-priority-test.xlsx',
+    );
+    const cpInspectRes = await fetch(`${BASE}/api/import/inspect`, {
+      method: 'POST',
+      headers: { Cookie: cookie(USERS.ADMIN) },
+      body: fdCp,
+    });
+    assert.equal(cpInspectRes.status, 200);
+    const cpInspect = await cpInspectRes.json();
+
+    const cpTransform = await reqJson('/api/import/transform', {
+      method: 'POST',
+      uid: USERS.ADMIN,
+      body: {
+        session_id: cpInspect.session_id,
+        mappings: cpInspect.mappings.map((m: { source_header: string; target_field: string }) => ({
+          source_header: m.source_header,
+          target_field: m.target_field,
+        })),
+      },
+    });
+    assert.equal(cpTransform.status, 200);
+    const cpRows = cpTransform.json.rows as Array<{
+      company_name: string;
+      contact_name: string | null;
+      contact_match_source: string | null;
+      contact_phone: string | null;
+      additional_phones?: string[];
+      warnings: string[];
+    }>;
+    assert.equal(cpRows.length, 5);
+
+    const byName = new Map(cpRows.map((r) => [r.company_name, r]));
+    const r1 = byName.get('优先级一财税测试有限公司')!;
+    assert.equal(r1.contact_name, '钱经理', '优先级① 应提取主手机号对应的联系人「钱经理」');
+    assert.equal(r1.contact_match_source, 'phone_paired');
+    assert.equal(r1.contact_phone, '13859001111');
+    assert.ok((r1.additional_phones ?? []).includes('13959001112'), '备用手机号应完整保留');
+    assert.equal(
+      r1.warnings.some((w) => w.includes('电话格式')),
+      false,
+      `带姓名的电话单元格不应误报格式异常：${r1.warnings.join('|')}`,
+    );
+
+    const r2 = byName.get('优先级二财税测试有限公司')!;
+    assert.equal(r2.contact_name, '孙助理', '优先级② 应提取相关联系人「孙助理」');
+    assert.equal(r2.contact_match_source, 'related_contact');
+
+    const r3 = byName.get('优先级三财税测试有限公司')!;
+    assert.equal(r3.contact_name, '周老板', '优先级③ 应提取法人「周老板」');
+    assert.equal(r3.contact_match_source, 'legal_rep');
+
+    const r4 = byName.get('优先级四财税测试有限公司')!;
+    assert.equal(r4.contact_name, '林志强', '优先级④ 应过滤企业名法人与「存续」并推断出「林志强」');
+    assert.equal(r4.contact_match_source, 'inferred_name');
+
+    const r5 = byName.get('优先级五财税测试有限公司')!;
+    assert.equal(r5.contact_name, null, '优先级⑤ 前 4 级均无有效人名时预览应保持为空');
+    assert.equal(r5.contact_match_source, 'fallback_unnamed');
+
+    const cpCommit = await reqJson('/api/import/commit', {
+      method: 'POST',
+      uid: USERS.ADMIN,
+      body: {
+        batch_id: cpTransform.json.batch_id,
+        pool_id: POOLS.DEFAULT,
+        file_name: cpTransform.json.file_name,
+        ai_mode: cpTransform.json.ai_mode,
+        conflict_strategy: 'fill_empty',
+        rows: cpTransform.json.rows,
+      },
+    });
+    assert.equal(cpCommit.status, 200);
+    assert.equal(cpCommit.json.inserted, 5);
+
+    const expectedContacts: Array<[string, string]> = [
+      ['优先级一财税测试有限公司', '钱经理'],
+      ['优先级二财税测试有限公司', '孙助理'],
+      ['优先级三财税测试有限公司', '周老板'],
+      ['优先级四财税测试有限公司', '林志强'],
+      ['优先级五财税测试有限公司', '未命名联系人'],
+    ];
+    for (const [compName, expectedContactName] of expectedContacts) {
+      const searchRes = await reqJson(`/api/pool/customers?keyword=${encodeURIComponent(compName)}`, { uid: USERS.ADMIN });
+      assert.equal(searchRes.status, 200);
+      const hit = (searchRes.json.items as Array<{ id: string; company_name: string }>).find((x) => x.company_name === compName);
+      assert.ok(hit, `应可在公海查询到 ${compName}`);
+      const detailRes = await reqJson(`/api/customers/${hit.id}`, { uid: USERS.ADMIN });
+      assert.equal(detailRes.status, 200);
+      const primaryCt = (detailRes.json.contacts as Array<{ name: string; is_primary: boolean }>).find((c) => c.is_primary);
+      assert.equal(primaryCt?.name, expectedContactName, `${compName} 落库主联系人应为「${expectedContactName}」，实际为「${primaryCt?.name}」`);
+    }
+
+    await fs.rm(path.join(process.cwd(), 'data', 'import-staging', `${cpInspect.session_id}.json`), { force: true });
+    await fs.rm(path.join(process.cwd(), 'data', 'import-staging', `${cpInspect.session_id}-raw.bin`), { force: true });
+    await fs.rm(path.join(process.cwd(), 'data', 'import-staging', `${cpInspect.session_id}-template.xlsx`), { force: true });
+    await fs.rm(path.join(process.cwd(), 'data', 'import-templates-archive', `${cpTransform.json.batch_id}.xlsx`), { force: true });
+
+    console.log('✅ TC-30 passed (AI导表联系人 5 级优先级：手机对应 > 相关联系人 > 法人 > 疑似人名 > 未命名联系人兜底)');
+
+    console.log('\n🎉 ALL E2E & SECURITY TESTS (TC-01 ~ TC-30) PASSED!');
   } catch (err) {
     console.error('❌ E2E FAILED:', err);
     if (serverLogs) console.error('--- SERVER LOGS ---\n', serverLogs);

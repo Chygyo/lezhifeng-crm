@@ -12,7 +12,7 @@ const Schema = z.object({
   entity_type: z.string().trim().max(40).nullable().optional(),
   taxpayer_type: z.string().trim().max(40).nullable().optional(),
   intended_products: z.array(z.string()).optional(),
-  tier: z.enum(['A', 'B', 'C']).nullable().optional(),
+  tier: z.enum(['A', 'B', 'C', 'D']).nullable().optional(),
   ai_tags: z.array(z.string()).optional(),
   custom_tags: z.array(z.string()).optional(),
   ai_reason: z.string().max(500).nullable().optional(),

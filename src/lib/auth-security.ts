@@ -646,9 +646,11 @@ export async function createTeamUser(
     }
     let resolvedDept = input.department?.trim() || null;
     const resolvedTeamId = input.team_id || null;
+    let targetTeamManagerId: string | null = null;
     if (resolvedTeamId) {
-      const { data: teamRow } = await service.from('sales_teams').select('name').eq('id', resolvedTeamId).maybeSingle();
+      const { data: teamRow } = await service.from('sales_teams').select('name, manager_id').eq('id', resolvedTeamId).maybeSingle();
       if (teamRow?.name) resolvedDept = teamRow.name;
+      targetTeamManagerId = (teamRow as { manager_id?: string | null } | null)?.manager_id ?? null;
     }
     const { data, error } = await service
       .from('user_profiles')
@@ -668,6 +670,9 @@ export async function createTeamUser(
       .select('*')
       .single();
     if (error) throw new HttpError(400, 'DB_ERROR', error.message);
+    if (input.role === 'sales_manager' && resolvedTeamId && !targetTeamManagerId) {
+      await service.from('sales_teams').update({ manager_id: (data as StoredUserProfile).id }).eq('id', resolvedTeamId).is('manager_id', null);
+    }
     return sanitizeUserProfile(data as StoredUserProfile);
   }
 
@@ -693,6 +698,10 @@ export async function createTeamUser(
       updated_at: nowIso,
     };
     db.user_profiles.push(created);
+    if (input.role === 'sales_manager' && teamRow && !teamRow.manager_id) {
+      teamRow.manager_id = created.id;
+      teamRow.updated_at = nowIso;
+    }
     return sanitizeUserProfile(created);
   }, true);
 }

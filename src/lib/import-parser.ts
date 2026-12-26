@@ -37,14 +37,18 @@ function classifyByRule(raw: {
       .split(/[,，、;/]/)
       .map((s) => s.trim())
       .filter(Boolean);
-  } else if (/双品|开票.*代账|代账.*开票/.test(text)) {
-    products = ['代账+AI开票双品'];
-  } else if (/开票|发票|税控/.test(text)) {
-    products = ['AI开票独立版'];
-  } else if (entityType === '持证代账机构') {
-    products = ['乐智蜂代账版'];
   } else {
-    products = ['待挖掘'];
+    if (/账查查|查账通|风险检测|合规检测/.test(text)) products.push('账查查');
+    if (/小程序|智蜂小程序/.test(text)) products.push('智蜂小程序');
+    if (/开票|发票|税控/.test(text)) products.push('AI开票');
+    if (/AI\s*版|自动做账|自动报税|智能化/.test(text)) products.push('乐智蜂AI版');
+    if (/管理系统|机构管理/.test(text)) products.push('代账机构管理系统');
+    if (entityType === '持证代账机构' && !products.includes('乐智蜂基础版')) {
+      products.unshift('乐智蜂基础版');
+    }
+    if (products.length === 0) {
+      products = ['待挖掘'];
+    }
   }
 
   let tier: CustomerTier = 'B';
@@ -96,7 +100,7 @@ async function tryClassifyWithOpenAi(
           {
             role: 'system',
             content:
-              '你是乐智蜂CRM客户分类助手。请对输入的企业列表返回 JSON: {"results":[{"row_index":1,"entity_type":"持证代账机构|无证财税代理|自用企业|渠道合作|无效主体","intended_products":["乐智蜂代账版"|"AI开票独立版"|"代账+AI开票双品"|"待挖掘"],"tier":"A"|"B"|"C","ai_tags":["..."],"ai_reason":"..."}]}',
+              '你是乐智蜂CRM客户分类助手。请对输入的企业列表返回 JSON: {"results":[{"row_index":1,"entity_type":"持证代账机构|无证财税代理|自用企业|渠道合作|无效主体","intended_products":["乐智蜂基础版"|"乐智蜂AI版"|"智蜂小程序"|"账查查"|"AI开票"|"代账机构管理系统"|"待挖掘"],"tier":"A"|"B"|"C","ai_tags":["..."],"ai_reason":"..."}]}',
           },
           {
             role: 'user',
@@ -229,7 +233,7 @@ export async function parseSpreadsheetToPreviewRows(
 
 export function buildTemplateCsv(): string {
   const header = ['企业名称', '统一社会信用代码', '主体类型', '纳税人类型', '意向产品', '客户分级', '省份', '城市', '区县', '联系人', '岗位', '手机号', '来源', '备注'];
-  const sample1 = ['泉州示例财税代理有限公司', '91350503MA99DEMO01', '持证代账机构', '一般纳税人', '代账+AI开票双品', 'A', '福建省', '泉州市', '丰泽区', '李总', '老板', '13800001234', '泉州摸底名单', '服务约150户企业'];
-  const sample2 = ['晋江示例贸易有限公司', '91350582MA99DEMO02', '自用企业', '一般纳税人', 'AI开票独立版', 'B', '福建省', '泉州市', '晋江市', '张会计', '开票员', '13900005678', '官网试用', '日常开票量较大'];
+  const sample1 = ['泉州示例财税代理有限公司', '91350503MA99DEMO01', '持证代账机构', '一般纳税人', '乐智蜂基础版/AI开票', 'A', '福建省', '泉州市', '丰泽区', '李总', '老板', '13800001234', '泉州摸底名单', '服务约150户企业'];
+  const sample2 = ['晋江示例贸易有限公司', '91350582MA99DEMO02', '自用企业', '一般纳税人', 'AI开票', 'B', '福建省', '泉州市', '晋江市', '张会计', '开票员', '13900005678', '官网试用', '日常开票量较大'];
   return '\uFEFF' + [header, sample1, sample2].map((r) => r.map((v) => `"${v.replace(/"/g, '""')}"`).join(',')).join('\n');
 }

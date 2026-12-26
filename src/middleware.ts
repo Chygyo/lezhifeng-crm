@@ -6,7 +6,12 @@ export async function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
   // 放行 API（由各 route handler 的 requireUser() 返回规范 401）、静态资源
-  if (pathname.startsWith('/api/') || pathname.startsWith('/_next/') || pathname === '/favicon.ico') {
+  if (
+    pathname.startsWith('/api/') ||
+    pathname.startsWith('/_next/') ||
+    pathname === '/favicon.ico' ||
+    /\.(?:png|jpg|jpeg|gif|webp|svg|ico)$/i.test(pathname)
+  ) {
     return NextResponse.next();
   }
 
@@ -48,10 +53,7 @@ export async function middleware(request: NextRequest) {
   if (!isAuthenticated && pathname !== '/login') {
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = '/login';
-    const nextPath = `${pathname}${search || ''}`;
-    if (nextPath && nextPath !== '/') {
-      loginUrl.searchParams.set('next', nextPath);
-    }
+    loginUrl.search = '';
     return NextResponse.redirect(loginUrl);
   }
 
@@ -66,5 +68,5 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|.*\\.(?:png|jpg|jpeg|gif|webp|svg|ico)$).*)'],
 };

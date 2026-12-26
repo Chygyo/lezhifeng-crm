@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { getPublicAiConfigView } from './ai-provider';
 import { HttpError } from './auth';
+import { extractCompanyShortName } from './contract-products';
 import { withLocalDb, type LocalDbState } from './local-db';
 import {
   computeReclaimInfo,
@@ -10,10 +11,11 @@ import {
   normalizeCreditCode,
   normalizePhone,
 } from './mask';
-import { getWorkspacePanel } from './roles';
+import { canDeletePool, canDeletePoolCustomer, getWorkspacePanel } from './roles';
 import { createSupabaseDataClient, createSupabaseServiceClient, getDbMode, isSupabaseConfigured } from './supabase/server';
 import {
   canClaimFromPool,
+  canManagePool,
   canUploadToPool,
   canViewPool,
   computeMemberPoolLimit,
@@ -21,6 +23,7 @@ import {
   resolveManagedTeamScope,
 } from './team-scope';
 import {
+  CUSTOMER_TO_OPP_STAGE,
   OPP_STAGE_LABELS,
   OPP_STAGE_PROBABILITY,
   type AppRole,
@@ -43,6 +46,7 @@ import {
   type PoolCustomerItem,
   type PoolFilterParams,
   type PoolQuota,
+  type PoolStatus,
   type SalesTeam,
   type SavedFilterView,
   type TeamMemberQuotaStat,
@@ -407,17 +411,33 @@ function canSeePlainPhone(user: UserProfile, customer: Customer, pool: CustomerP
 export async function listPools(user: UserProfile): Promise<CustomerPool[]> {
   if (isSupabaseConfigured()) {
     const supabase = createSupabaseDataClient();
-    const [poolsRes, teamsRes] = await Promise.all([
+    const [poolsRes, teamsRes, custRes] = await Promise.all([
       supabase.from('customer_pools').select('*').order('created_at', { ascending: true }),
       supabase.from('sales_teams').select('*'),
+      supabase.from('customers').select('pool_id, pool_status').is('deleted_at', null),
     ]);
     if (poolsRes.error) throw poolsRes.error;
     const teams = (teamsRes.data ?? []) as SalesTeam[];
     const tNameMap = new Map(teams.map((t) => [t.id, t.name]));
-    const rows = ((poolsRes.data as CustomerPool[]) ?? []).map((p) => ({
-      ...p,
-      team_name: p.team_id ? (tNameMap.get(p.team_id) ?? null) : null,
-    }));
+    const countMap = new Map<string, { total: number; in_pool: number; claimed: number }>();
+    for (const c of (custRes.data ?? []) as Array<{ pool_id: string; pool_status: PoolStatus }>) {
+      const entry = countMap.get(c.pool_id) ?? { total: 0, in_pool: 0, claimed: 0 };
+      entry.total += 1;
+      if (c.pool_status === 'in_pool') entry.in_pool += 1;
+      else if (c.pool_status === 'claimed' || c.pool_status === 'protected') entry.claimed += 1;
+      countMap.set(c.pool_id, entry);
+    }
+    const rows = ((poolsRes.data as CustomerPool[]) ?? []).map((p) => {
+      const stat = countMap.get(p.id) ?? { total: 0, in_pool: 0, claimed: 0 };
+      return {
+        ...p,
+        team_name: p.team_id ? (tNameMap.get(p.team_id) ?? null) : null,
+        customer_count: stat.total,
+        in_pool_count: stat.in_pool,
+        claimed_count: stat.claimed,
+        can_manage: canManagePool(user, p, teams),
+      };
+    });
     if (user.role === 'boss' || user.role === 'admin') {
       return rows;
     }
@@ -426,10 +446,26 @@ export async function listPools(user: UserProfile): Promise<CustomerPool[]> {
   return withLocalDb((db) => {
     const teams = db.sales_teams ?? [];
     const tNameMap = new Map(teams.map((t) => [t.id, t.name]));
-    const rows = db.customer_pools.map((p) => ({
-      ...p,
-      team_name: p.team_id ? (tNameMap.get(p.team_id) ?? null) : null,
-    }));
+    const countMap = new Map<string, { total: number; in_pool: number; claimed: number }>();
+    for (const c of db.customers) {
+      if (c.deleted_at) continue;
+      const entry = countMap.get(c.pool_id) ?? { total: 0, in_pool: 0, claimed: 0 };
+      entry.total += 1;
+      if (c.pool_status === 'in_pool') entry.in_pool += 1;
+      else if (c.pool_status === 'claimed' || c.pool_status === 'protected') entry.claimed += 1;
+      countMap.set(c.pool_id, entry);
+    }
+    const rows = db.customer_pools.map((p) => {
+      const stat = countMap.get(p.id) ?? { total: 0, in_pool: 0, claimed: 0 };
+      return {
+        ...p,
+        team_name: p.team_id ? (tNameMap.get(p.team_id) ?? null) : null,
+        customer_count: stat.total,
+        in_pool_count: stat.in_pool,
+        claimed_count: stat.claimed,
+        can_manage: canManagePool(user, p, teams),
+      };
+    });
     if (user.role === 'boss' || user.role === 'admin') {
       return rows;
     }
@@ -456,11 +492,30 @@ export async function createPool(
     allowed_roles: AppRole[];
   },
 ): Promise<CustomerPool> {
-  if (!['boss', 'admin'].includes(user.role)) {
-    throw new HttpError(403, 'FORBIDDEN', '仅管理员可新建客户分池');
+  if (!['boss', 'admin', 'sales_manager'].includes(user.role)) {
+    throw new HttpError(403, 'FORBIDDEN', '仅管理员或销售主管可新建客户分池');
   }
   if (isSupabaseConfigured()) {
     const supabase = createSupabaseDataClient();
+    if (user.role === 'sales_manager') {
+      if (!input.team_id) {
+        throw new HttpError(403, 'FORBIDDEN', '销售主管仅可为本人所管团队创建专属客户池，无权创建公司公共池');
+      }
+      const { data: teamsData } = await supabase.from('sales_teams').select('*');
+      const teams = (teamsData ?? []) as SalesTeam[];
+      const scope = resolveManagedTeamScope(user, teams, []);
+      if (!scope.managedTeamIds.has(input.team_id)) {
+        throw new HttpError(403, 'FORBIDDEN', '无权为其他销售团队创建专属客户池');
+      }
+      const { data: existingTeamPool } = await supabase
+        .from('customer_pools')
+        .select('id')
+        .eq('team_id', input.team_id)
+        .maybeSingle();
+      if (existingTeamPool) {
+        throw new HttpError(409, 'TEAM_POOL_EXISTS', '该销售团队已绑定专属客户池');
+      }
+    }
     const { data, error } = await supabase
       .from('customer_pools')
       .insert({
@@ -470,10 +525,24 @@ export async function createPool(
       })
       .select('*')
       .single();
-    if (error) throw new HttpError(400, 'DB_ERROR', error.message);
+    if (error) {
+      if (error.code === '23505') {
+        throw new HttpError(409, 'TEAM_POOL_EXISTS', '分池编码已存在或该销售团队已绑定专属客户池');
+      }
+      throw new HttpError(400, 'DB_ERROR', error.message);
+    }
     return data as CustomerPool;
   }
   return withLocalDb((db) => {
+    if (user.role === 'sales_manager') {
+      if (!input.team_id) {
+        throw new HttpError(403, 'FORBIDDEN', '销售主管仅可为本人所管团队创建专属客户池，无权创建公司公共池');
+      }
+      const scope = resolveManagedTeamScope(user, db.sales_teams ?? [], []);
+      if (!scope.managedTeamIds.has(input.team_id)) {
+        throw new HttpError(403, 'FORBIDDEN', '无权为其他销售团队创建专属客户池');
+      }
+    }
     if (db.customer_pools.some((p) => p.code === input.code)) {
       throw new HttpError(400, 'DUPLICATE_CODE', `分池编码 ${input.code} 已存在`);
     }
@@ -510,11 +579,29 @@ export async function updatePool(
   poolId: string,
   patch: Partial<Omit<CustomerPool, 'id' | 'code' | 'created_at' | 'updated_at'>>,
 ): Promise<CustomerPool> {
-  if (!['boss', 'admin'].includes(user.role)) {
-    throw new HttpError(403, 'FORBIDDEN', '仅管理员可修改分池规则');
+  if (!['boss', 'admin', 'sales_manager'].includes(user.role)) {
+    throw new HttpError(403, 'FORBIDDEN', '仅老板、系统管理员或对应团队销售主管可修改分池规则');
   }
   if (isSupabaseConfigured()) {
     const supabase = createSupabaseDataClient();
+    const [poolRes, teamsRes] = await Promise.all([
+      supabase.from('customer_pools').select('*').eq('id', poolId).maybeSingle(),
+      supabase.from('sales_teams').select('*'),
+    ]);
+    const targetPool = (poolRes.data ?? null) as CustomerPool | null;
+    if (!targetPool) throw new HttpError(404, 'NOT_FOUND', '分池不存在');
+    const teams = (teamsRes.data ?? []) as SalesTeam[];
+    if (!canManagePool(user, targetPool, teams)) {
+      throw new HttpError(403, 'FORBIDDEN', '仅老板、系统管理员或对应团队销售主管可修改该客户池规则');
+    }
+    if (user.role === 'sales_manager') {
+      if ('team_id' in patch && patch.team_id !== targetPool.team_id) {
+        throw new HttpError(403, 'FORBIDDEN', '销售主管不可变更客户池归属团队');
+      }
+      if (patch.allowed_roles && !patch.allowed_roles.includes('sales_manager')) {
+        throw new HttpError(403, 'FORBIDDEN', '不可移除销售主管对本团队池的访问权限');
+      }
+    }
     const { data, error } = await supabase
       .from('customer_pools')
       .update(patch)
@@ -529,8 +616,427 @@ export async function updatePool(
     if (!pool) {
       throw new HttpError(404, 'NOT_FOUND', '分池不存在');
     }
+    if (!canManagePool(user, pool, db.sales_teams ?? [])) {
+      throw new HttpError(403, 'FORBIDDEN', '仅老板、系统管理员或对应团队销售主管可修改该客户池规则');
+    }
+    if (user.role === 'sales_manager') {
+      if ('team_id' in patch && patch.team_id !== pool.team_id) {
+        throw new HttpError(403, 'FORBIDDEN', '销售主管不可变更客户池归属团队');
+      }
+      if (patch.allowed_roles && !patch.allowed_roles.includes('sales_manager')) {
+        throw new HttpError(403, 'FORBIDDEN', '不可移除销售主管对本团队池的访问权限');
+      }
+    }
     Object.assign(pool, patch, { updated_at: new Date().toISOString() });
     return pool;
+  }, true);
+}
+
+export async function deletePool(
+  user: UserProfile,
+  poolId: string,
+  options?: {
+    mode?: 'migrate' | 'delete_in_pool';
+    target_pool_id?: string | null;
+    reason?: string;
+  },
+): Promise<{
+  deleted_pool_id: string;
+  deleted_pool_name: string;
+  mode: 'migrate' | 'delete_in_pool';
+  target_pool_id: string;
+  target_pool_name: string;
+  migrated_count: number;
+  deleted_customer_count: number;
+}> {
+  if (!canDeletePool(user.role)) {
+    throw new HttpError(403, 'FORBIDDEN', '仅老板、系统管理员或对应团队销售主管可删除客户池');
+  }
+  const mode: 'migrate' | 'delete_in_pool' = options?.mode === 'delete_in_pool' ? 'delete_in_pool' : 'migrate';
+  const reason = options?.reason?.trim() || (user.role === 'sales_manager' ? '销售主管删除本团队客户分池' : '管理员删除客户分池');
+  const now = new Date().toISOString();
+
+  if (isSupabaseConfigured()) {
+    const supabase = createSupabaseDataClient();
+    const [poolsRes, teamsRes] = await Promise.all([
+      supabase.from('customer_pools').select('*').order('created_at', { ascending: true }),
+      supabase.from('sales_teams').select('*'),
+    ]);
+    if (poolsRes.error) throw new HttpError(400, 'DB_ERROR', poolsRes.error.message);
+    const allPools = (poolsRes.data ?? []) as CustomerPool[];
+    const teams = (teamsRes.data ?? []) as SalesTeam[];
+    const pool = allPools.find((p) => p.id === poolId);
+    if (!pool) {
+      throw new HttpError(404, 'NOT_FOUND', '客户池不存在');
+    }
+    if (!canManagePool(user, pool, teams)) {
+      throw new HttpError(403, 'FORBIDDEN', '仅老板、系统管理员或对应团队销售主管可删除该客户池');
+    }
+    if (pool.code === 'default_pool') {
+      throw new HttpError(400, 'CANNOT_DELETE_DEFAULT_POOL', '系统默认公共总客户池不可删除');
+    }
+    const others = allPools.filter((p) => p.id !== poolId);
+    if (others.length === 0) {
+      throw new HttpError(400, 'LAST_POOL_FORBIDDEN', '系统至少需要保留一个客户池');
+    }
+    const fallbackPool = options?.target_pool_id
+      ? others.find((p) => p.id === options.target_pool_id)
+      : (others.find((p) => p.code === 'default_pool') ?? others.find((p) => canViewPool(user, p, teams)) ?? others[0]);
+    if (!fallbackPool) {
+      throw new HttpError(400, 'INVALID_TARGET_POOL', '指定的迁移目标客户池无效');
+    }
+    if (user.role === 'sales_manager' && !canViewPool(user, fallbackPool, teams)) {
+      throw new HttpError(403, 'FORBIDDEN', '不可将客户迁移至其他销售团队的专属客户池');
+    }
+
+    const { data: poolCustsData, error: custErr } = await supabase
+      .from('customers')
+      .select('id, pool_status, deleted_at, company_name')
+      .eq('pool_id', poolId);
+    if (custErr) throw new HttpError(400, 'DB_ERROR', custErr.message);
+    const allPoolCusts = (poolCustsData ?? []) as Array<{
+      id: string;
+      pool_status: PoolStatus;
+      deleted_at: string | null;
+      company_name: string;
+    }>;
+    const activeCusts = allPoolCusts.filter((c) => !c.deleted_at);
+    const inPoolCusts = activeCusts.filter((c) => c.pool_status === 'in_pool');
+    const heldCusts = activeCusts.filter((c) => c.pool_status === 'claimed' || c.pool_status === 'protected');
+
+    let migratedCount = 0;
+    let deletedCustomerCount = 0;
+
+    if (mode === 'delete_in_pool') {
+      if (heldCusts.length > 0) {
+        throw new HttpError(
+          409,
+          'POOL_HAS_HELD_CUSTOMERS',
+          `该分池下仍有 ${heldCusts.length} 家跟进中或重点保护客户，请改选迁移客户后再删除，或先将其收回至公海`,
+        );
+      }
+      if (inPoolCusts.length > 0) {
+        const ids = inPoolCusts.map((c) => c.id);
+        const { error: softDelErr } = await supabase
+          .from('customers')
+          .update({
+            deleted_at: now,
+            pool_status: 'invalid',
+            owner_id: null,
+            pool_id: fallbackPool.id,
+            updated_at: now,
+          })
+          .in('id', ids);
+        if (softDelErr) throw new HttpError(400, 'DB_ERROR', softDelErr.message);
+
+        await supabase.from('customer_pool_logs').insert(
+          ids.map((cid) => ({
+            customer_id: cid,
+            pool_id: fallbackPool.id,
+            action: 'mark_invalid' as PoolAction,
+            operator_id: user.id,
+            from_owner_id: null,
+            to_owner_id: null,
+            reason: `${reason}（随分池「${pool.name}」一并删除）`,
+            cooldown_until: null,
+            metadata: { deleted_with_pool_id: pool.id, deleted_with_pool_name: pool.name },
+          })),
+        );
+        deletedCustomerCount = inPoolCusts.length;
+      }
+    } else {
+      migratedCount = activeCusts.length;
+    }
+
+    // 外键安全迁移：确保没有任何 customers / logs / import_batches 仍引用该 pool_id
+    const { error: migCustErr } = await supabase
+      .from('customers')
+      .update({ pool_id: fallbackPool.id, updated_at: now })
+      .eq('pool_id', poolId);
+    if (migCustErr) throw new HttpError(400, 'DB_ERROR', migCustErr.message);
+
+    const { error: migLogErr } = await supabase
+      .from('customer_pool_logs')
+      .update({ pool_id: fallbackPool.id })
+      .eq('pool_id', poolId);
+    if (migLogErr) throw new HttpError(400, 'DB_ERROR', migLogErr.message);
+
+    const { error: migBatchErr } = await supabase
+      .from('import_batches')
+      .update({ pool_id: fallbackPool.id })
+      .eq('pool_id', poolId);
+    if (migBatchErr) throw new HttpError(400, 'DB_ERROR', migBatchErr.message);
+
+    const { error: delErr } = await supabase
+      .from('customer_pools')
+      .delete()
+      .eq('id', poolId);
+    if (delErr) throw new HttpError(400, 'DB_ERROR', delErr.message);
+
+    return {
+      deleted_pool_id: pool.id,
+      deleted_pool_name: pool.name,
+      mode,
+      target_pool_id: fallbackPool.id,
+      target_pool_name: fallbackPool.name,
+      migrated_count: migratedCount,
+      deleted_customer_count: deletedCustomerCount,
+    };
+  }
+
+  return withLocalDb((db) => {
+    const poolIdx = db.customer_pools.findIndex((p) => p.id === poolId);
+    if (poolIdx === -1) {
+      throw new HttpError(404, 'NOT_FOUND', '客户池不存在');
+    }
+    const pool = db.customer_pools[poolIdx];
+    const teams = db.sales_teams ?? [];
+    if (!canManagePool(user, pool, teams)) {
+      throw new HttpError(403, 'FORBIDDEN', '仅老板、系统管理员或对应团队销售主管可删除该客户池');
+    }
+    if (pool.code === 'default_pool') {
+      throw new HttpError(400, 'CANNOT_DELETE_DEFAULT_POOL', '系统默认公共总客户池不可删除');
+    }
+    const others = db.customer_pools.filter((p) => p.id !== poolId);
+    if (others.length === 0) {
+      throw new HttpError(400, 'LAST_POOL_FORBIDDEN', '系统至少需要保留一个客户池');
+    }
+    const fallbackPool = options?.target_pool_id
+      ? others.find((p) => p.id === options.target_pool_id)
+      : (others.find((p) => p.code === 'default_pool') ?? others.find((p) => canViewPool(user, p, teams)) ?? others[0]);
+    if (!fallbackPool) {
+      throw new HttpError(400, 'INVALID_TARGET_POOL', '指定的迁移目标客户池无效');
+    }
+    if (user.role === 'sales_manager' && !canViewPool(user, fallbackPool, teams)) {
+      throw new HttpError(403, 'FORBIDDEN', '不可将客户迁移至其他销售团队的专属客户池');
+    }
+
+    const activeCusts = db.customers.filter((c) => !c.deleted_at && c.pool_id === poolId);
+    const inPoolCusts = activeCusts.filter((c) => c.pool_status === 'in_pool');
+    const heldCusts = activeCusts.filter((c) => c.pool_status === 'claimed' || c.pool_status === 'protected');
+
+    let migratedCount = 0;
+    let deletedCustomerCount = 0;
+
+    if (mode === 'delete_in_pool') {
+      if (heldCusts.length > 0) {
+        throw new HttpError(
+          409,
+          'POOL_HAS_HELD_CUSTOMERS',
+          `该分池下仍有 ${heldCusts.length} 家跟进中或重点保护客户，请改选迁移客户后再删除，或先将其收回至公海`,
+        );
+      }
+      for (const c of inPoolCusts) {
+        c.deleted_at = now;
+        c.pool_status = 'invalid';
+        c.owner_id = null;
+        c.pool_id = fallbackPool.id;
+        c.updated_at = now;
+        db.customer_pool_logs.unshift({
+          id: crypto.randomUUID(),
+          customer_id: c.id,
+          pool_id: fallbackPool.id,
+          action: 'mark_invalid',
+          operator_id: user.id,
+          from_owner_id: null,
+          to_owner_id: null,
+          reason: `${reason}（随分池「${pool.name}」一并删除）`,
+          cooldown_until: null,
+          metadata: { deleted_with_pool_id: pool.id, deleted_with_pool_name: pool.name },
+          created_at: now,
+        });
+      }
+      deletedCustomerCount = inPoolCusts.length;
+    } else {
+      migratedCount = activeCusts.length;
+    }
+
+    for (const c of db.customers) {
+      if (c.pool_id === poolId) {
+        c.pool_id = fallbackPool.id;
+        c.updated_at = now;
+      }
+    }
+    for (const l of db.customer_pool_logs) {
+      if (l.pool_id === poolId) l.pool_id = fallbackPool.id;
+    }
+    for (const b of db.import_batches) {
+      if (b.pool_id === poolId) b.pool_id = fallbackPool.id;
+    }
+
+    db.customer_pools.splice(poolIdx, 1);
+
+    return {
+      deleted_pool_id: pool.id,
+      deleted_pool_name: pool.name,
+      mode,
+      target_pool_id: fallbackPool.id,
+      target_pool_name: fallbackPool.name,
+      migrated_count: migratedCount,
+      deleted_customer_count: deletedCustomerCount,
+    };
+  }, true);
+}
+
+export async function deletePoolCustomers(
+  user: UserProfile,
+  customerIds: string[],
+  reason?: string,
+): Promise<{
+  succeeded: Array<{ customer_id: string; company_name: string }>;
+  failed: Array<{ customer_id: string; company_name?: string; code: string; message: string }>;
+  summary: { total: number; succeeded: number; failed: number };
+}> {
+  if (!canDeletePoolCustomer(user.role)) {
+    throw new HttpError(403, 'FORBIDDEN', '仅老板、系统管理员或对应团队销售主管可删除客户池客户');
+  }
+  const uniqueIds = Array.from(new Set(customerIds.filter(Boolean)));
+  const cleanReason = reason?.trim() || (user.role === 'sales_manager' ? '销售主管从团队客户池删除客户' : '管理员从客户池删除客户');
+  const now = new Date().toISOString();
+
+  const succeeded: Array<{ customer_id: string; company_name: string }> = [];
+  const failed: Array<{ customer_id: string; company_name?: string; code: string; message: string }> = [];
+
+  if (isSupabaseConfigured()) {
+    const supabase = createSupabaseDataClient();
+    const [rowsRes, poolsRes, teamsRes] = await Promise.all([
+      supabase.from('customers').select('id, pool_id, pool_status, company_name, deleted_at').in('id', uniqueIds),
+      supabase.from('customer_pools').select('*'),
+      supabase.from('sales_teams').select('*'),
+    ]);
+    if (rowsRes.error) throw new HttpError(400, 'DB_ERROR', rowsRes.error.message);
+
+    const poolMapById = new Map(((poolsRes.data ?? []) as CustomerPool[]).map((p) => [p.id, p]));
+    const teams = (teamsRes.data ?? []) as SalesTeam[];
+    const rowMap = new Map(
+      ((rowsRes.data ?? []) as Array<{
+        id: string;
+        pool_id: string;
+        pool_status: PoolStatus;
+        company_name: string;
+        deleted_at: string | null;
+      }>).map((r) => [r.id, r]),
+    );
+
+    for (const id of uniqueIds) {
+      const cust = rowMap.get(id);
+      if (!cust || cust.deleted_at) {
+        failed.push({ customer_id: id, code: 'NOT_FOUND', message: '客户不存在或已被删除' });
+        continue;
+      }
+      const custPool = poolMapById.get(cust.pool_id);
+      if (!custPool || !canManagePool(user, custPool, teams)) {
+        failed.push({
+          customer_id: id,
+          company_name: cust.company_name,
+          code: 'FORBIDDEN',
+          message: '销售主管仅可删除本团队专属客户池内的公海客户',
+        });
+        continue;
+      }
+      if (cust.pool_status !== 'in_pool') {
+        failed.push({
+          customer_id: id,
+          company_name: cust.company_name,
+          code: 'INVALID_STATUS',
+          message: '该客户处于跟进中或重点保护状态，请先收回至公海后再删除',
+        });
+        continue;
+      }
+      const { error: updErr } = await supabase
+        .from('customers')
+        .update({
+          deleted_at: now,
+          pool_status: 'invalid',
+          owner_id: null,
+          updated_at: now,
+        })
+        .eq('id', id)
+        .eq('pool_status', 'in_pool')
+        .is('deleted_at', null);
+      if (updErr) {
+        failed.push({
+          customer_id: id,
+          company_name: cust.company_name,
+          code: 'DB_ERROR',
+          message: updErr.message,
+        });
+        continue;
+      }
+      await supabase.from('customer_pool_logs').insert({
+        customer_id: id,
+        pool_id: cust.pool_id,
+        action: 'mark_invalid' as PoolAction,
+        operator_id: user.id,
+        from_owner_id: null,
+        to_owner_id: null,
+        reason: cleanReason,
+        cooldown_until: null,
+        metadata: { deleted_from_pool: true },
+      });
+      succeeded.push({ customer_id: id, company_name: cust.company_name });
+    }
+
+    return {
+      succeeded,
+      failed,
+      summary: { total: uniqueIds.length, succeeded: succeeded.length, failed: failed.length },
+    };
+  }
+
+  return withLocalDb((db) => {
+    const pMapLocal = poolMap(db);
+    const teams = db.sales_teams ?? [];
+    for (const id of uniqueIds) {
+      const cust = db.customers.find((c) => c.id === id && !c.deleted_at);
+      if (!cust) {
+        failed.push({ customer_id: id, code: 'NOT_FOUND', message: '客户不存在或已被删除' });
+        continue;
+      }
+      const custPool = pMapLocal.get(cust.pool_id);
+      if (!custPool || !canManagePool(user, custPool, teams)) {
+        failed.push({
+          customer_id: id,
+          company_name: cust.company_name,
+          code: 'FORBIDDEN',
+          message: '销售主管仅可删除本团队专属客户池内的公海客户',
+        });
+        continue;
+      }
+      if (cust.pool_status !== 'in_pool') {
+        failed.push({
+          customer_id: id,
+          company_name: cust.company_name,
+          code: 'INVALID_STATUS',
+          message: '该客户处于跟进中或重点保护状态，请先收回至公海后再删除',
+        });
+        continue;
+      }
+      cust.deleted_at = now;
+      cust.pool_status = 'invalid';
+      cust.owner_id = null;
+      cust.updated_at = now;
+      db.customer_pool_logs.unshift({
+        id: crypto.randomUUID(),
+        customer_id: cust.id,
+        pool_id: cust.pool_id,
+        action: 'mark_invalid',
+        operator_id: user.id,
+        from_owner_id: null,
+        to_owner_id: null,
+        reason: cleanReason,
+        cooldown_until: null,
+        metadata: { deleted_from_pool: true },
+        created_at: now,
+      });
+      succeeded.push({ customer_id: cust.id, company_name: cust.company_name });
+    }
+
+    return {
+      succeeded,
+      failed,
+      summary: { total: uniqueIds.length, succeeded: succeeded.length, failed: failed.length },
+    };
   }, true);
 }
 
@@ -644,13 +1150,22 @@ export async function getDashboardData(user: UserProfile): Promise<DashboardData
     }).length;
     const unclaimedGroups = ((groupsRes.data ?? []) as Array<{ status: string }>).filter((g) => g.status === 'unclaimed').length;
 
-    const upcomingTasks = ((tasksRes.data ?? []) as Array<NonNullable<DashboardData['upcoming_tasks']>[number]>)
-      .filter((t) => isCompanyMgr || scope.memberIds.has(t.assignee_id))
+    const allTodoTasks = (tasksRes.data ?? []) as Array<NonNullable<DashboardData['upcoming_tasks']>[number]>;
+    const visibleTodoTasks = allTodoTasks
+      .filter((t) => isCompanyMgr || user.role === 'finance' || scope.memberIds.has(t.assignee_id) || t.requester_id === user.id)
+      .sort((a, b) => {
+        const aPay = a.task_type === 'payment_confirm' ? 0 : 1;
+        const bPay = b.task_type === 'payment_confirm' ? 0 : 1;
+        if (aPay !== bPay) return aPay - bPay;
+        return a.due_at.localeCompare(b.due_at);
+      });
+    const upcomingTasks = visibleTodoTasks
       .slice(0, 6)
       .map((t) => ({
         ...t,
         company_name: t.customer_id ? (custNameMap.get(t.customer_id) ?? null) : null,
         assignee_name: userNameMap.get(t.assignee_id) ?? '',
+        requester_name: t.requester_id ? (userNameMap.get(t.requester_id) ?? null) : null,
       }));
 
     const recentLogs = ((logsRes.data ?? []) as CustomerPoolLog[])
@@ -895,13 +1410,19 @@ export async function getDashboardData(user: UserProfile): Promise<DashboardData
     }).length;
     const unclaimedGroups = db.bound_wechat_groups.filter((g) => g.status === 'unclaimed').length;
     const upcomingTasks = db.crm_tasks
-      .filter((t) => t.status === 'todo' && (isCompanyMgr || scope.memberIds.has(t.assignee_id)))
-      .sort((a, b) => a.due_at.localeCompare(b.due_at))
+      .filter((t) => t.status === 'todo' && (isCompanyMgr || user.role === 'finance' || scope.memberIds.has(t.assignee_id) || t.requester_id === user.id))
+      .sort((a, b) => {
+        const aPay = a.task_type === 'payment_confirm' ? 0 : 1;
+        const bPay = b.task_type === 'payment_confirm' ? 0 : 1;
+        if (aPay !== bPay) return aPay - bPay;
+        return a.due_at.localeCompare(b.due_at);
+      })
       .slice(0, 6)
       .map((t) => ({
         ...t,
         company_name: t.customer_id ? (db.customers.find((c) => c.id === t.customer_id)?.company_name ?? null) : null,
         assignee_name: users.get(t.assignee_id)?.full_name ?? '',
+        requester_name: t.requester_id ? (users.get(t.requester_id)?.full_name ?? null) : null,
       }));
 
     const result: DashboardData = {
@@ -2906,19 +3427,52 @@ export async function listMyCustomers(
 
     const rowIds = (data ?? []).map((r: { id: string }) => r.id);
     const latestFwMap = new Map<string, CustomerFollowup>();
+    const oppCountMap = new Map<string, number>();
+    const openOppCountMap = new Map<string, number>();
+    const activeOppMap = new Map<string, NonNullable<MyCustomerItem['active_opportunity']>>();
     if (rowIds.length > 0) {
-      const { data: fwRows } = await supabase
-        .from('customer_followups')
-        .select('*')
-        .in('customer_id', rowIds)
-        .order('created_at', { ascending: false });
-      for (const fw of (fwRows ?? []) as CustomerFollowup[]) {
+      const [fwRes, oppRes] = await Promise.all([
+        supabase
+          .from('customer_followups')
+          .select('*')
+          .in('customer_id', rowIds)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('opportunities')
+          .select('id, customer_id, title, stage, probability, amount, updated_at')
+          .in('customer_id', rowIds)
+          .order('updated_at', { ascending: false }),
+      ]);
+      for (const fw of (fwRes.data ?? []) as CustomerFollowup[]) {
         if (!latestFwMap.has(fw.customer_id)) {
           latestFwMap.set(fw.customer_id, {
             ...fw,
             author_name: userMap.get(fw.author_id)?.full_name ?? '未知',
           });
         }
+      }
+      const wonFallbackMap = new Map<string, NonNullable<MyCustomerItem['active_opportunity']>>();
+      for (const op of (oppRes.data ?? []) as Array<{ id: string; customer_id: string; title: string; stage: OpportunityStage; probability: number; amount: number }>) {
+        if (op.stage === 'lost') continue;
+        oppCountMap.set(op.customer_id, (oppCountMap.get(op.customer_id) ?? 0) + 1);
+        if (op.stage !== 'won') {
+          openOppCountMap.set(op.customer_id, (openOppCountMap.get(op.customer_id) ?? 0) + 1);
+        }
+        const summary = {
+          id: op.id,
+          title: op.title,
+          stage: op.stage,
+          probability: Number(op.probability ?? 0),
+          amount: Number(op.amount ?? 0),
+        };
+        if (op.stage === 'won') {
+          if (!wonFallbackMap.has(op.customer_id)) wonFallbackMap.set(op.customer_id, summary);
+        } else if (!activeOppMap.has(op.customer_id)) {
+          activeOppMap.set(op.customer_id, summary);
+        }
+      }
+      for (const [cid, wonOp] of wonFallbackMap.entries()) {
+        if (!activeOppMap.has(cid)) activeOppMap.set(cid, wonOp);
       }
     }
 
@@ -2933,10 +3487,13 @@ export async function listMyCustomers(
         primary_contact: primary,
         latest_followup: latestFwMap.get(row.id) ?? null,
         reclaim_info: pool ? computeReclaimInfo(row, pool) : { deadline_at: null, days_left: null, reason_type: null, is_warning: false, is_overdue: false },
+        active_opportunity: activeOppMap.get(row.id) ?? null,
+        opportunity_count: oppCountMap.get(row.id) ?? 0,
+        open_opportunity_count: openOppCountMap.get(row.id) ?? 0,
       };
     });
 
-    const byStage: Record<string, number> = { all: allItems.length, lead: 0, demo: 0, trial: 0, won: 0, lost: 0 };
+    const byStage: Record<string, number> = { all: allItems.length, lead: 0, demo: 0, trial: 0, negotiation: 0, won: 0, lost: 0 };
     allItems.forEach((i) => {
       byStage[i.stage] = (byStage[i.stage] ?? 0) + 1;
     });
@@ -2952,11 +3509,11 @@ export async function listMyCustomers(
       return true;
     });
 
-    const tierRank: Record<string, number> = { A: 0, B: 1, C: 2 };
+    const tierRank: Record<string, number> = { A: 0, B: 1, C: 2, D: 3 };
     if (params.sort === 'last_follow_desc') {
       filtered.sort((a, b) => (b.last_follow_at ?? '').localeCompare(a.last_follow_at ?? ''));
     } else if (params.sort === 'tier_asc') {
-      filtered.sort((a, b) => (tierRank[a.tier ?? 'C'] ?? 9) - (tierRank[b.tier ?? 'C'] ?? 9));
+      filtered.sort((a, b) => (a.tier ? (tierRank[a.tier] ?? 9) : 9) - (b.tier ? (tierRank[b.tier] ?? 9) : 9));
     } else {
       filtered.sort((a, b) => (a.reclaim_info.days_left ?? 9999) - (b.reclaim_info.days_left ?? 9999));
     }
@@ -3026,6 +3583,11 @@ export async function listMyCustomers(
           .filter((f) => f.customer_id === c.id)
           .sort((a, b) => b.created_at.localeCompare(a.created_at));
         const latest = fws[0] ? { ...fws[0], author_name: users.get(fws[0].author_id)?.full_name ?? '未知' } : null;
+        const custOpps = db.opportunities
+          .filter((o) => o.customer_id === c.id && o.stage !== 'lost')
+          .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+        const openOpps = custOpps.filter((o) => o.stage !== 'won');
+        const pickedOpp = openOpps[0] ?? custOpps[0] ?? null;
         return {
           ...c,
           pool_name: pool?.name ?? '',
@@ -3033,10 +3595,21 @@ export async function listMyCustomers(
           primary_contact: primaryContactOf(db, c.id),
           latest_followup: latest,
           reclaim_info: computeReclaimInfo(c, pool),
+          active_opportunity: pickedOpp
+            ? {
+                id: pickedOpp.id,
+                title: pickedOpp.title,
+                stage: pickedOpp.stage,
+                probability: pickedOpp.probability,
+                amount: pickedOpp.amount,
+              }
+            : null,
+          opportunity_count: custOpps.length,
+          open_opportunity_count: openOpps.length,
         };
       });
 
-    const byStage: Record<string, number> = { all: allItems.length, lead: 0, demo: 0, trial: 0, won: 0, lost: 0 };
+    const byStage: Record<string, number> = { all: allItems.length, lead: 0, demo: 0, trial: 0, negotiation: 0, won: 0, lost: 0 };
     allItems.forEach((i) => {
       byStage[i.stage] = (byStage[i.stage] ?? 0) + 1;
     });
@@ -3052,11 +3625,11 @@ export async function listMyCustomers(
       return true;
     });
 
-    const tierRank: Record<string, number> = { A: 0, B: 1, C: 2 };
+    const tierRank: Record<string, number> = { A: 0, B: 1, C: 2, D: 3 };
     if (params.sort === 'last_follow_desc') {
       filtered.sort((a, b) => (b.last_follow_at ?? '').localeCompare(a.last_follow_at ?? ''));
     } else if (params.sort === 'tier_asc') {
-      filtered.sort((a, b) => (tierRank[a.tier ?? 'C'] ?? 9) - (tierRank[b.tier ?? 'C'] ?? 9));
+      filtered.sort((a, b) => (a.tier ? (tierRank[a.tier] ?? 9) : 9) - (b.tier ? (tierRank[b.tier] ?? 9) : 9));
     } else {
       filtered.sort((a, b) => (a.reclaim_info.days_left ?? 9999) - (b.reclaim_info.days_left ?? 9999));
     }
@@ -3104,6 +3677,7 @@ export async function addFollowup(
     content: string;
     next_follow_at?: string | null;
     is_public_summary?: boolean;
+    tier?: CustomerTier | null;
   },
 ): Promise<{ followup: CustomerFollowup; customer: Customer }> {
   if (isSupabaseConfigured()) {
@@ -3129,6 +3703,9 @@ export async function addFollowup(
       .select('*')
       .single();
     if (error) throw new HttpError(400, 'DB_ERROR', error.message);
+    if (input.tier !== undefined) {
+      await supabase.from('customers').update({ tier: input.tier }).eq('id', customerId);
+    }
     const { data: cust } = await supabase.from('customers').select('*').eq('id', customerId).single();
     return { followup: fw as CustomerFollowup, customer: cust as Customer };
   }
@@ -3162,6 +3739,9 @@ export async function addFollowup(
     cust.first_follow_at = cust.first_follow_at ?? now;
     cust.last_follow_at = now;
     cust.reclaim_warned_at = null;
+    if (input.tier !== undefined) {
+      cust.tier = input.tier;
+    }
     cust.updated_at = now;
 
     return { followup: fw, customer: cust };
@@ -3173,27 +3753,99 @@ export async function updateMyCustomer(
   customerId: string,
   patch: {
     stage?: CustomerStage;
-    tier?: CustomerTier;
+    tier?: CustomerTier | null;
+    intended_products?: string[];
     custom_tags?: string[];
   },
 ): Promise<Customer> {
+  const cleanProducts =
+    patch.intended_products !== undefined
+      ? Array.from(new Set(patch.intended_products.map((s) => s.trim()).filter(Boolean)))
+      : undefined;
   if (isSupabaseConfigured()) {
     const supabase = createSupabaseDataClient();
     const { data: curr } = await supabase
       .from('customers')
-      .select('id, pool_id, pool_status, owner_id')
+      .select('id, pool_id, pool_status, owner_id, stage, company_name, intended_products')
       .eq('id', customerId)
       .is('deleted_at', null)
       .maybeSingle();
     if (!curr) throw new HttpError(404, 'NOT_FOUND', '客户不存在');
     await assertManagerTeamAccessSupabase(supabase, user, curr.owner_id, '更新客户资料');
+    if (patch.stage !== undefined && patch.stage !== curr.stage) {
+      if (patch.stage === 'won') {
+        throw new HttpError(400, 'WON_AUTO_ONLY', '「赢单成交」不可主动选择，需签约合同并登记回款后由系统自动变更');
+      }
+      if (curr.stage === 'won') {
+        throw new HttpError(400, 'WON_LOCKED', '该客户已签约回款成交，不可手动修改阶段');
+      }
+      const { data: openOppsData } = await supabase
+        .from('opportunities')
+        .select('id, stage')
+        .eq('customer_id', customerId)
+        .in('stage', ['qualification', 'demo', 'trial', 'negotiation'])
+        .order('updated_at', { ascending: false });
+      const openOpps = (openOppsData ?? []) as Array<{ id: string; stage: OpportunityStage }>;
+      if (openOpps.length >= 2) {
+        throw new HttpError(
+          400,
+          'MULTI_OPP_STAGE_LOCKED',
+          '该企业存在多个在途商机，客户阶段已按最高进度自动汇总，请前往「商机」列表分别调整各商机阶段',
+        );
+      }
+      const updateBody: Record<string, unknown> = { ...patch };
+      if (cleanProducts !== undefined) {
+        updateBody.intended_products = cleanProducts;
+      }
+      const { data, error } = await supabase
+        .from('customers')
+        .update(updateBody)
+        .eq('id', customerId)
+        .select('*')
+        .single();
+      if (error) throw new HttpError(400, 'DB_ERROR', error.message);
+
+      if (openOpps.length === 1) {
+        const onlyOpp = openOpps[0];
+        if (patch.stage === 'lost') {
+          await supabase
+            .from('opportunities')
+            .update({ stage: 'lost', probability: 0, lost_reason: '客户标记为流失' })
+            .eq('id', onlyOpp.id);
+        } else {
+          const targetOppStage = CUSTOMER_TO_OPP_STAGE[patch.stage];
+          if (targetOppStage && onlyOpp.stage !== targetOppStage) {
+            await supabase
+              .from('opportunities')
+              .update({ stage: targetOppStage, probability: OPP_STAGE_PROBABILITY[targetOppStage] })
+              .eq('id', onlyOpp.id);
+          }
+        }
+      } else if (['demo', 'trial', 'negotiation'].includes(patch.stage)) {
+        const targetOppStage = CUSTOMER_TO_OPP_STAGE[patch.stage];
+        if (targetOppStage) {
+          const shortName = extractCompanyShortName(String(curr.company_name || '客户'));
+          const prods = Array.isArray(curr.intended_products)
+            ? (curr.intended_products as string[]).filter((p) => p && p !== '待挖掘')
+            : [];
+          const autoTitle = `${shortName} - ${prods.slice(0, 2).join('/') || '财税软件合作'}`;
+          await supabase.from('opportunities').insert({
+            customer_id: customerId,
+            owner_id: curr.owner_id ?? user.id,
+            title: autoTitle,
+            product_codes: [],
+            amount: 0,
+            stage: targetOppStage,
+            probability: OPP_STAGE_PROBABILITY[targetOppStage],
+            notes: '由客户阶段推进自动同步进入商机漏斗',
+          });
+        }
+      }
+      return data as Customer;
+    }
     const updateBody: Record<string, unknown> = { ...patch };
-    const shouldProtect = patch.stage === 'won' && curr.pool_status === 'claimed';
-    if (shouldProtect) {
-      updateBody.pool_status = 'protected';
-      updateBody.reclaim_exempt = true;
-      updateBody.reclaim_exempt_reason = '商机已成交，系统自动重点保护';
-      updateBody.reclaim_warned_at = null;
+    if (cleanProducts !== undefined) {
+      updateBody.intended_products = cleanProducts;
     }
     const { data, error } = await supabase
       .from('customers')
@@ -3202,18 +3854,6 @@ export async function updateMyCustomer(
       .select('*')
       .single();
     if (error) throw new HttpError(400, 'DB_ERROR', error.message);
-    if (shouldProtect) {
-      await supabase.from('customer_pool_logs').insert({
-        customer_id: curr.id,
-        pool_id: curr.pool_id,
-        action: 'protect',
-        operator_id: user.id,
-        from_owner_id: curr.owner_id,
-        to_owner_id: curr.owner_id,
-        reason: '商机推进至已成交，系统自动加锁保护',
-        metadata: {},
-      });
-    }
     return data as Customer;
   }
 
@@ -3229,30 +3869,64 @@ export async function updateMyCustomer(
       throw new HttpError(403, 'FORBIDDEN', '仅负责人或管理层可更新客户资料');
     }
     const now = new Date().toISOString();
-    if (patch.stage) {
+    if (patch.stage !== undefined && patch.stage !== cust.stage) {
+      if (patch.stage === 'won') {
+        throw new HttpError(400, 'WON_AUTO_ONLY', '「赢单成交」不可主动选择，需签约合同并登记回款后由系统自动变更');
+      }
+      if (cust.stage === 'won') {
+        throw new HttpError(400, 'WON_LOCKED', '该客户已签约回款成交，不可手动修改阶段');
+      }
+      const openOpps = db.opportunities
+        .filter((o) => o.customer_id === cust.id && ['qualification', 'demo', 'trial', 'negotiation'].includes(o.stage))
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      if (openOpps.length >= 2) {
+        throw new HttpError(
+          400,
+          'MULTI_OPP_STAGE_LOCKED',
+          '该企业存在多个在途商机，客户阶段已按最高进度自动汇总，请前往「商机」列表分别调整各商机阶段',
+        );
+      }
       cust.stage = patch.stage;
-      // 商机推进为「已成交」时自动进入重点保护，豁免自动回收且不占额度
-      if (patch.stage === 'won' && cust.pool_status === 'claimed') {
-        cust.pool_status = 'protected';
-        cust.reclaim_exempt = true;
-        cust.reclaim_exempt_reason = '商机已成交，系统自动重点保护';
-        cust.reclaim_warned_at = null;
-        db.customer_pool_logs.push({
-          id: crypto.randomUUID(),
-          customer_id: cust.id,
-          pool_id: cust.pool_id,
-          action: 'protect',
-          operator_id: user.id,
-          from_owner_id: cust.owner_id,
-          to_owner_id: cust.owner_id,
-          reason: '商机推进至已成交，系统自动加锁保护',
-          cooldown_until: null,
-          metadata: {},
-          created_at: now,
-        });
+      if (openOpps.length === 1) {
+        const onlyOpp = openOpps[0];
+        if (patch.stage === 'lost') {
+          onlyOpp.stage = 'lost';
+          onlyOpp.probability = 0;
+          onlyOpp.lost_reason = '客户标记为流失';
+          onlyOpp.updated_at = now;
+        } else {
+          const targetOppStage = CUSTOMER_TO_OPP_STAGE[patch.stage];
+          if (targetOppStage && onlyOpp.stage !== targetOppStage) {
+            onlyOpp.stage = targetOppStage;
+            onlyOpp.probability = OPP_STAGE_PROBABILITY[targetOppStage];
+            onlyOpp.updated_at = now;
+          }
+        }
+      } else if (['demo', 'trial', 'negotiation'].includes(patch.stage)) {
+        const targetOppStage = CUSTOMER_TO_OPP_STAGE[patch.stage];
+        if (targetOppStage) {
+          const shortName = extractCompanyShortName(cust.company_name || '客户');
+          const prods = (cust.intended_products ?? []).filter((p) => p && p !== '待挖掘');
+          db.opportunities.push({
+            id: crypto.randomUUID(),
+            customer_id: cust.id,
+            owner_id: cust.owner_id ?? user.id,
+            title: `${shortName} - ${prods.slice(0, 2).join('/') || '财税软件合作'}`,
+            product_codes: [],
+            amount: 0,
+            stage: targetOppStage,
+            probability: OPP_STAGE_PROBABILITY[targetOppStage],
+            expected_close_date: null,
+            lost_reason: null,
+            notes: '由客户阶段推进自动同步进入商机漏斗',
+            created_at: now,
+            updated_at: now,
+          });
+        }
       }
     }
-    if (patch.tier) cust.tier = patch.tier;
+    if (patch.tier !== undefined) cust.tier = patch.tier;
+    if (cleanProducts !== undefined) cust.intended_products = cleanProducts;
     if (patch.custom_tags) cust.custom_tags = patch.custom_tags;
     cust.updated_at = now;
     return cust;

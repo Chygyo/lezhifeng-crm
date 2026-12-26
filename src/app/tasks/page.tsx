@@ -2,11 +2,30 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
-import { Plus, CheckCircle2, Circle, Trash2, Clock } from 'lucide-react';
+import { Plus, CheckCircle2, Circle, Trash2, Clock, CreditCard, X } from 'lucide-react';
 import { useAuth } from '@/components/AppShell';
 import { SearchableCustomerSelect } from '@/components/SearchableCustomerSelect';
 import { formatDateTime } from '@/lib/mask';
-import { ROLE_LABELS, TASK_PRIORITY_LABELS, type AppRole, type CrmTask, type TaskPriority } from '@/lib/types';
+import {
+  PAYMENT_METHOD_LABELS,
+  ROLE_LABELS,
+  TASK_PRIORITY_LABELS,
+  type AppRole,
+  type CrmTask,
+  type PaymentConfirmPayload,
+  type PaymentMethod,
+  type TaskPriority,
+} from '@/lib/types';
+
+function buildDefaultConfirmRemark(amount: number, origRemark?: string | null): string {
+  const num = Number.isFinite(amount) && amount > 0 ? amount : 0;
+  const amtText = num.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+  const base = `确认收到回款 ¥${amtText}元`;
+  const orig = (origRemark ?? '').trim();
+  if (!orig) return base;
+  if (orig.startsWith('确认收到回款')) return orig;
+  return `${base}（${orig}）`;
+}
 
 export default function TasksPage() {
   const { user, refreshKey } = useAuth();
@@ -23,6 +42,17 @@ export default function TasksPage() {
     priority: 'high' as TaskPriority,
     remark: '',
   });
+  const canConfirmPayment = Boolean(user && ['boss', 'admin', 'sales_manager', 'finance'].includes(user.role));
+  const [confirmTask, setConfirmTask] = useState<CrmTask | null>(null);
+  const [confirmOrigRemark, setConfirmOrigRemark] = useState('');
+  const [confirmRemarkTouched, setConfirmRemarkTouched] = useState(false);
+  const [confirmForm, setConfirmForm] = useState({
+    amount: 0,
+    paid_at: new Date().toISOString().slice(0, 10),
+    payment_method: 'bank_transfer' as PaymentMethod,
+    remark: '',
+  });
+  const [confirming, setConfirming] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -99,9 +129,64 @@ export default function TasksPage() {
     }
   };
 
+  const openConfirmModal = (task: CrmTask) => {
+    const p = (task.payload ?? {}) as Partial<PaymentConfirmPayload>;
+    const amt = Number(p.amount ?? 0);
+    const orig = (p.remark ?? task.remark ?? '').trim();
+    setConfirmTask(task);
+    setConfirmOrigRemark(orig);
+    setConfirmRemarkTouched(false);
+    setConfirmForm({
+      amount: amt,
+      paid_at: (p.paid_at || new Date().toISOString()).slice(0, 10),
+      payment_method: (p.payment_method ?? 'bank_transfer') as PaymentMethod,
+      remark: buildDefaultConfirmRemark(amt, orig),
+    });
+  };
+
+  const handleConfirmPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!confirmTask) return;
+    setConfirming(true);
+    try {
+      const res = await fetch(`/api/tasks/${confirmTask.id}/confirm-payment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: confirmForm.amount,
+          paid_at: confirmForm.paid_at,
+          payment_method: confirmForm.payment_method,
+          remark: confirmForm.remark.trim() || null,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        message?: string;
+        auto_won?: { customer_won?: boolean; opportunity_title?: string | null } | null;
+      };
+      if (!res.ok) {
+        showToast(json.message || '确认入账失败');
+        return;
+      }
+      setConfirmTask(null);
+      showToast(
+        json.auto_won?.customer_won
+          ? `已确认回款入账，客户与商机${json.auto_won.opportunity_title ? `「${json.auto_won.opportunity_title}」` : ''}已自动变更为「赢单成交」`
+          : '已确认回款入账并同步更新合同进度',
+      );
+      fetchData();
+    } finally {
+      setConfirming(false);
+    }
+  };
+
   const nowMs = Date.now();
-  const overdue = items.filter((t) => t.status === 'todo' && new Date(t.due_at).getTime() < nowMs);
-  const upcoming = items.filter((t) => t.status === 'todo' && new Date(t.due_at).getTime() >= nowMs);
+  const paymentPending = items.filter((t) => t.status === 'todo' && t.task_type === 'payment_confirm');
+  const overdue = items.filter(
+    (t) => t.status === 'todo' && t.task_type !== 'payment_confirm' && new Date(t.due_at).getTime() < nowMs,
+  );
+  const upcoming = items.filter(
+    (t) => t.status === 'todo' && t.task_type !== 'payment_confirm' && new Date(t.due_at).getTime() >= nowMs,
+  );
   const doneList = items.filter((t) => t.status === 'done');
 
   const renderGroup = (title: string, list: CrmTask[], accent: string) => (
@@ -113,35 +198,65 @@ export default function TasksPage() {
         <div className="py-6 text-center text-xs text-slate-400">暂无任务</div>
       ) : (
         <div className="divide-y divide-slate-100">
-          {list.map((t) => (
-            <div key={t.id} className="px-4 py-3 flex items-start justify-between gap-3 hover:bg-slate-50">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <button onClick={() => toggleDone(t)} className="mt-0.5 text-slate-400 hover:text-emerald-600 shrink-0">
-                  {t.status === 'done' ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <Circle className="w-4 h-4" />}
-                </button>
-                <div className="min-w-0 space-y-0.5">
-                  <div className={`text-sm font-medium ${t.status === 'done' ? 'line-through text-slate-400' : 'text-slate-900'}`}>
-                    {t.title}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                    {t.company_name && (
-                      <Link href={`/customers/${t.customer_id}`} className="text-indigo-600 hover:underline">
-                        {t.company_name}
-                      </Link>
-                    )}
-                    <span className="inline-flex items-center gap-0.5"><Clock className="w-3 h-3" /> {formatDateTime(t.due_at)}</span>
-                    <span className={`px-1.5 py-0.5 rounded ${t.priority === 'high' ? 'bg-rose-50 text-rose-700' : t.priority === 'medium' ? 'bg-amber-50 text-amber-700' : 'bg-slate-100 text-slate-600'}`}>
-                      {TASK_PRIORITY_LABELS[t.priority]}
+          {list.map((t) => {
+            const isPay = t.task_type === 'payment_confirm';
+            const payPayload = isPay ? ((t.payload ?? {}) as Partial<PaymentConfirmPayload>) : null;
+            return (
+              <div key={t.id} className="px-4 py-3.5 flex items-start justify-between gap-3 hover:bg-slate-50">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  {isPay ? (
+                    <span className="mt-0.5 text-emerald-600 shrink-0">
+                      <CheckCircle2 className="w-4 h-4" />
                     </span>
-                    <span>{t.assignee_name}</span>
+                  ) : (
+                    <button onClick={() => toggleDone(t)} className="mt-0.5 text-slate-400 hover:text-emerald-600 shrink-0">
+                      {t.status === 'done' ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <Circle className="w-4 h-4" />}
+                    </button>
+                  )}
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`text-sm font-medium ${t.status === 'done' && !isPay ? 'line-through text-slate-400' : 'text-slate-900'}`}>
+                        {t.title}
+                      </span>
+                      {isPay && t.status === 'done' && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[13px] font-medium">
+                          已确认入账 ¥{Number(payPayload?.amount ?? 0).toLocaleString()}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[13px] text-slate-500">
+                      {t.company_name && (
+                        <Link href={`/customers/${t.customer_id}`} className="text-indigo-600 hover:underline">
+                          {t.company_name}
+                        </Link>
+                      )}
+                      {isPay && payPayload?.paid_at && (
+                        <span>回款日：{payPayload.paid_at.slice(0, 10)}</span>
+                      )}
+                      {isPay && payPayload?.payment_method && (
+                        <span>{PAYMENT_METHOD_LABELS[payPayload.payment_method]}</span>
+                      )}
+                      {isPay && payPayload?.confirmed_by_name && (
+                        <span className="text-emerald-700">确认人：{payPayload.confirmed_by_name}</span>
+                      )}
+                      <span className="inline-flex items-center gap-0.5"><Clock className="w-3 h-3" /> {formatDateTime(t.due_at)}</span>
+                      <span className={`px-1.5 py-0.5 rounded ${t.priority === 'high' ? 'bg-rose-50 text-rose-700' : t.priority === 'medium' ? 'bg-amber-50 text-amber-700' : 'bg-slate-100 text-slate-600'}`}>
+                        {TASK_PRIORITY_LABELS[t.priority]}
+                      </span>
+                      <span>
+                        {t.requester_name ? `${t.requester_name} → ${t.assignee_name}` : t.assignee_name}
+                      </span>
+                    </div>
                   </div>
                 </div>
+                {(!isPay || t.status === 'todo') && (
+                  <button onClick={() => handleDelete(t.id)} className="text-slate-300 hover:text-rose-600 p-1">
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
               </div>
-              <button onClick={() => handleDelete(t.id)} className="text-slate-300 hover:text-rose-600 p-1">
-                <Trash2 className="w-4 h-4" />
-              </button>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -206,9 +321,185 @@ export default function TasksPage() {
         </form>
       )}
 
+      {paymentPending.length > 0 && (
+        <div className="bg-white rounded-xl border border-amber-300 shadow-[0_2px_10px_rgba(245,158,11,0.08)] overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-amber-200 bg-amber-50 text-amber-900 text-xs font-semibold flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5">
+              <CreditCard className="w-4 h-4 text-amber-600" />
+              回款确认待办（待审核入账） ({paymentPending.length})
+            </span>
+            <Link href="/contracts" className="text-[13px] font-medium text-amber-700 hover:underline">
+              查看合同台账 →
+            </Link>
+          </div>
+          <div className="divide-y divide-amber-100">
+            {paymentPending.map((t) => {
+              const p = (t.payload ?? {}) as Partial<PaymentConfirmPayload>;
+              return (
+                <div key={t.id} className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-amber-50/40">
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {p.contract_no && (
+                        <span className="font-mono text-[13px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                          {p.contract_no}
+                        </span>
+                      )}
+                      <span className="text-sm font-semibold text-slate-900 truncate">
+                        {p.contract_title || t.title}
+                      </span>
+                      <span className="text-sm font-bold text-emerald-700 font-mono">
+                        ¥{Number(p.amount ?? 0).toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-slate-600">
+                      {t.company_name && (
+                        <Link href={`/customers/${t.customer_id}`} className="text-indigo-600 hover:underline">
+                          {t.company_name}
+                        </Link>
+                      )}
+                      <span>回款日期：{p.paid_at ? p.paid_at.slice(0, 10) : '-'}</span>
+                      <span>{p.payment_method ? PAYMENT_METHOD_LABELS[p.payment_method] : '对公转账'}</span>
+                      <span className="text-amber-700 font-medium">
+                        {t.requester_name ? `${t.requester_name} 提交` : '销售提交'}
+                        {t.assignee_name ? ` → ${t.assignee_name}` : ''}
+                      </span>
+                      {(p.remark || t.remark) && <span className="text-slate-500">备注：{p.remark || t.remark}</span>}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 text-xs">
+                    {canConfirmPayment ? (
+                      <button
+                        type="button"
+                        onClick={() => openConfirmModal(t)}
+                        className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-medium shadow-sm"
+                      >
+                        <CreditCard className="w-3.5 h-3.5" /> 确认入账
+                      </button>
+                    ) : (
+                      <span className="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[13px] font-medium">
+                        待主管确认
+                      </span>
+                    )}
+                    {(canConfirmPayment || t.requester_id === user?.id) && (
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(t.id)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-rose-600 hover:border-rose-200"
+                      >
+                        撤回
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {renderGroup('已逾期急需处理', overdue, 'bg-rose-50 text-rose-800')}
       {renderGroup('待办日程', upcoming, 'bg-indigo-50/70 text-indigo-800')}
       {renderGroup('已完成', doneList, 'bg-slate-50 text-slate-600')}
+
+      {confirmTask && (() => {
+        const p = (confirmTask.payload ?? {}) as Partial<PaymentConfirmPayload>;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div className="fixed inset-0 bg-slate-900/35" onClick={() => setConfirmTask(null)} />
+            <form
+              onSubmit={handleConfirmPayment}
+              className="relative z-10 w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4 text-xs"
+            >
+              <div className="flex justify-between items-center">
+                <h3 className="font-semibold text-base text-slate-900">核对并确认回款入账</h3>
+                <button type="button" onClick={() => setConfirmTask(null)}>
+                  <X className="w-4 h-4 text-slate-400" />
+                </button>
+              </div>
+              <div className="text-slate-500">
+                {p.contract_no} · {p.contract_title || confirmTask.title}
+                <div className="mt-1 text-[13px] text-amber-700">
+                  提交人：{confirmTask.requester_name || '销售'} · 确认后自动记入合同回款并触发客户与商机「赢单成交」
+                </div>
+              </div>
+              <label className="block space-y-1">
+                <span className="text-slate-600">确认回款金额 (元)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0.01}
+                  required
+                  value={confirmForm.amount}
+                  onChange={(e) => {
+                    const nextAmt = Number(e.target.value);
+                    setConfirmForm((prev) => ({
+                      ...prev,
+                      amount: nextAmt,
+                      remark: confirmRemarkTouched
+                        ? prev.remark
+                        : buildDefaultConfirmRemark(nextAmt, confirmOrigRemark),
+                    }));
+                  }}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block space-y-1">
+                  <span className="text-slate-600">回款日期</span>
+                  <input
+                    type="date"
+                    required
+                    value={confirmForm.paid_at}
+                    onChange={(e) => setConfirmForm({ ...confirmForm, paid_at: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-slate-600">收款方式</span>
+                  <select
+                    value={confirmForm.payment_method}
+                    onChange={(e) => setConfirmForm({ ...confirmForm, payment_method: e.target.value as PaymentMethod })}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                  >
+                    {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((m) => (
+                      <option key={m} value={m}>
+                        {PAYMENT_METHOD_LABELS[m]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <label className="block space-y-1">
+                <span className="text-slate-600">备注</span>
+                <input
+                  value={confirmForm.remark}
+                  onChange={(e) => {
+                    setConfirmRemarkTouched(true);
+                    setConfirmForm({ ...confirmForm, remark: e.target.value });
+                  }}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                />
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmTask(null)}
+                  className="px-4 py-2 border border-slate-200 rounded-lg"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={confirming}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-medium disabled:opacity-50"
+                >
+                  {confirming ? '入账中...' : '确认登记回款'}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
     </div>
   );
 }

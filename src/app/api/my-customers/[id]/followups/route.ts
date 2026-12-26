@@ -9,6 +9,7 @@ const Schema = z.object({
   content: z.string().trim().min(2, '跟进内容至少 2 个字').max(2000),
   next_follow_at: z.string().nullable().optional(),
   is_public_summary: z.boolean().optional(),
+  tier: z.enum(['A', 'B', 'C', 'D']).nullable().optional(),
 });
 
 export async function POST(

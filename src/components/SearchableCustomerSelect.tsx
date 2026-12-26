@@ -42,12 +42,12 @@ export function SearchableCustomerSelect({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="w-full px-3 py-2 text-left text-xs rounded-lg border border-slate-200 bg-white hover:border-indigo-300 flex items-center justify-between gap-2 truncate"
+        className="w-full min-h-[38px] px-3 py-2 text-left text-[14px] rounded-lg border border-slate-200 bg-white hover:border-indigo-300 flex items-center justify-between gap-2 truncate"
       >
         <span className={selectedLabel ? 'text-slate-900 truncate' : 'text-slate-400 truncate'}>
           {selectedLabel || placeholder}
         </span>
-        <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+        <Search className="w-4 h-4 text-slate-400 shrink-0" />
       </button>
       {open && (
         <div className="absolute left-0 right-0 mt-1 z-40 bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden">
@@ -57,31 +57,31 @@ export function SearchableCustomerSelect({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="输入企业名称过滤..."
-              className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 focus:outline-none focus:border-indigo-400"
+              className="w-full h-9 px-3 text-[14px] rounded border border-slate-200 focus:outline-none focus:border-indigo-400"
             />
           </div>
-          <div className="max-h-52 overflow-y-auto py-1 text-xs">
+          <div className="max-h-56 overflow-y-auto py-1 text-[14px]">
             {allowEmpty && (
               <button
                 type="button"
                 onClick={() => { onChange(''); setOpen(false); setQuery(''); }}
-                className="w-full px-3 py-1.5 text-left text-slate-500 hover:bg-slate-50"
+                className="w-full px-3.5 py-2 text-left text-slate-500 hover:bg-slate-50"
               >
                 {emptyLabel}
               </button>
             )}
             {filtered.length === 0 ? (
-              <div className="px-3 py-3 text-center text-slate-400">未找到匹配客户</div>
+              <div className="px-3.5 py-3 text-center text-slate-400">未找到匹配客户</div>
             ) : (
               filtered.map((o) => (
                 <button
                   type="button"
                   key={o.id}
                   onClick={() => { onChange(o.id); setOpen(false); setQuery(''); }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-indigo-50 flex items-center justify-between gap-2"
+                  className="w-full px-3.5 py-2 text-left hover:bg-indigo-50 flex items-center justify-between gap-2"
                 >
                   <span className="truncate text-slate-800">{o.company_name}</span>
-                  {o.id === value && <Check className="w-3.5 h-3.5 text-indigo-600 shrink-0" />}
+                  {o.id === value && <Check className="w-4 h-4 text-indigo-600 shrink-0" />}
                 </button>
               ))
             )}

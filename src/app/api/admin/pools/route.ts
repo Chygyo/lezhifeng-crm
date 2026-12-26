@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { requireUser } from '@/lib/auth';
 import { createPool, listDispatchableCustomers, listPools } from '@/lib/crm-service';
 import { listAllUsers } from '@/lib/auth';
-import { listSalesTeams } from '@/lib/sales-team-service';
+import { ensureAllActiveTeamPools, listSalesTeams } from '@/lib/sales-team-service';
 import { canUploadToPool } from '@/lib/team-scope';
 import { handleApiError } from '@/lib/http';
 
@@ -29,6 +29,7 @@ export async function GET(req: Request) {
     const user = await requireUser();
     const { searchParams } = new URL(req.url);
     const includeDispatch = searchParams.get('include_dispatch') === 'true';
+    await ensureAllActiveTeamPools().catch((e) => console.error('[ensureAllActiveTeamPools]', e));
     const pools = await listPools(user);
     const teams = await listSalesTeams(user).catch(() => []);
     const uploadable_pool_ids = pools

@@ -128,7 +128,7 @@ export default function AnalyticsPage() {
       {/* 销售团队业绩与客户库容量 PK 榜 */}
       {data.team_ranking && data.team_ranking.length > 0 && (
         <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-100 font-semibold text-sm text-slate-900 flex items-center gap-2">
+          <div className="px-5 py-3.5.5 border-b border-slate-100 font-semibold text-sm text-slate-900 flex items-center gap-2">
             <Award className="w-4 h-4 text-indigo-600" /> 销售团队业绩与客户库容量 PK 榜
           </div>
           <div className="overflow-x-auto">
@@ -148,18 +148,18 @@ export default function AnalyticsPage() {
               <tbody className="divide-y divide-slate-100">
                 {data.team_ranking.map((t) => (
                   <tr key={t.team_id} className="hover:bg-slate-50">
-                    <td className="px-5 py-3 font-semibold text-slate-900">{t.team_name}</td>
-                    <td className="px-3 py-3 text-slate-600">{t.manager_name || '未指定'}</td>
-                    <td className="px-3 py-3">{t.member_count} 人</td>
-                    <td className="px-3 py-3 font-mono">{t.hold_count} / {t.hold_capacity}</td>
-                    <td className="px-3 py-3 text-emerald-700 font-medium">{t.protected_count} 家</td>
-                    <td className="px-3 py-3">¥{t.opportunity_amount.toLocaleString()}</td>
-                    <td className="px-3 py-3">
+                    <td className="px-5 py-3.5 font-semibold text-slate-900">{t.team_name}</td>
+                    <td className="px-3.5 py-3.5 text-slate-600">{t.manager_name || '未指定'}</td>
+                    <td className="px-3.5 py-3.5">{t.member_count} 人</td>
+                    <td className="px-3.5 py-3.5 font-mono">{t.hold_count} / {t.hold_capacity}</td>
+                    <td className="px-3.5 py-3.5 text-emerald-700 font-medium">{t.protected_count} 家</td>
+                    <td className="px-3.5 py-3.5">¥{t.opportunity_amount.toLocaleString()}</td>
+                    <td className="px-3.5 py-3.5">
                       <span className="font-bold text-indigo-700">¥{t.contract_amount.toLocaleString()}</span>
                       <span className="text-slate-400"> / ¥{t.monthly_target.toLocaleString()}</span>
                     </td>
-                    <td className="px-5 py-3 text-right">
-                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${t.completion_rate >= 100 ? 'bg-emerald-50 text-emerald-700' : 'bg-indigo-50 text-indigo-700'}`}>
+                    <td className="px-5 py-3.5 text-right">
+                      <span className={`px-2 py-0.5 rounded-full text-[13px] font-semibold ${t.completion_rate >= 100 ? 'bg-emerald-50 text-emerald-700' : 'bg-indigo-50 text-indigo-700'}`}>
                         {t.completion_rate}%
                       </span>
                     </td>
@@ -173,7 +173,7 @@ export default function AnalyticsPage() {
 
       {/* 销售龙虎榜 */}
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-100 font-semibold text-sm text-slate-900 flex items-center gap-2">
+        <div className="px-5 py-3.5.5 border-b border-slate-100 font-semibold text-sm text-slate-900 flex items-center gap-2">
           <Award className="w-4 h-4 text-amber-500" /> 销售团队业绩与活跃度排行
         </div>
         <div className="overflow-x-auto">
@@ -192,13 +192,13 @@ export default function AnalyticsPage() {
             <tbody className="divide-y divide-slate-100">
               {data.sales_ranking.map((r) => (
                 <tr key={r.user_id} className="hover:bg-slate-50">
-                  <td className="px-5 py-3 font-medium text-slate-900">{r.full_name}</td>
-                  <td className="px-3 py-3">{r.hold_count} 家</td>
-                  <td className="px-3 py-3 text-emerald-700 font-medium">{r.protected_count} 家</td>
-                  <td className="px-3 py-3">¥{r.opportunity_amount.toLocaleString()}</td>
-                  <td className="px-3 py-3 font-bold text-indigo-700">¥{r.contract_amount.toLocaleString()}</td>
-                  <td className="px-3 py-3 font-bold text-emerald-700">¥{r.paid_amount.toLocaleString()}</td>
-                  <td className="px-5 py-3 text-right">{r.followup_count} 次</td>
+                  <td className="px-5 py-3.5 font-medium text-slate-900">{r.full_name}</td>
+                  <td className="px-3.5 py-3.5">{r.hold_count} 家</td>
+                  <td className="px-3.5 py-3.5 text-emerald-700 font-medium">{r.protected_count} 家</td>
+                  <td className="px-3.5 py-3.5">¥{r.opportunity_amount.toLocaleString()}</td>
+                  <td className="px-3.5 py-3.5 font-bold text-indigo-700">¥{r.contract_amount.toLocaleString()}</td>
+                  <td className="px-3.5 py-3.5 font-bold text-emerald-700">¥{r.paid_amount.toLocaleString()}</td>
+                  <td className="px-5 py-3.5 text-right">{r.followup_count} 次</td>
                 </tr>
               ))}
             </tbody>
